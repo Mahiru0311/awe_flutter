@@ -15,10 +15,6 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
-        // 仅构建 arm64-v8a，显著减小 APK 体积
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
     }
 
     buildTypes {
