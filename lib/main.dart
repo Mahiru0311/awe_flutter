@@ -4,7 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'app/router.dart';
-import 'screens/wall/wall_screen.dart';
+import 'screens/watch/watch_screen.dart';
 import 'shared/glass_surface.dart';
 import 'theme/palette.dart';
 
@@ -47,7 +47,7 @@ class _AweAppState extends State<AweApp> {
             liquidGlass: _router.glassQuality,
             onGenerateRoute: (settings) => HomeRoute<void>(
               settings: settings,
-              builder: (_) => const KeyboardInsetHold(child: WallScreen()),
+              builder: (_) => const KeyboardInsetHold(child: WatchScreen(isMain: true)),
             ),
             // 单一根 Navigator，彻底修复系统返回 / 预测性返回直接退出应用的问题！
             builder: (context, child) {
@@ -63,15 +63,14 @@ class _AweAppState extends State<AweApp> {
                 ),
                 child: Stack(
                   children: [
-                    // 隐藏的 DouyinBridge 签名页（1x1 挂载在根层，共享 CookieManager，不拦截点击）
+                    // 隐藏的 DouyinBridge 签名页（离屏 1x1 挂载，不使用 Opacity SaveLayer 避免 Impeller 灰幕/吞触控）
                     Positioned(
-                      left: -10,
-                      top: -10,
+                      left: -200,
+                      top: -200,
                       width: 1,
                       height: 1,
                       child: IgnorePointer(
-                        child: Opacity(
-                          opacity: 0.01,
+                        child: ExcludeSemantics(
                           child: WebViewWidget(controller: _router.bridge.controller),
                         ),
                       ),

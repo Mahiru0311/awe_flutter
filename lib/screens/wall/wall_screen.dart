@@ -2,7 +2,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
-import '../../app/models.dart';
 import '../../app/router.dart';
 import '../../shared/awe_glyphs.dart';
 import '../../shared/card_wall.dart';
@@ -172,7 +171,7 @@ class _WallScreenState extends State<WallScreen> {
                   child: Builder(
                     builder: (context) {
                       final post =
-                          demoPosts[router.lastWatchedIndex % router.posts.length];
+                          router.posts[router.lastWatchedIndex % router.posts.length];
                       // 对齐 WallScreen.swift:90 matchedTransitionSource(id: "pill", in: zoom)
                       // 使用 prism_ui 原生 OpenContainer(zoom)：点击从胶囊原地缩放展开到 WatchScreen，返回时缩回胶囊！
                       final pillShape = RoundedSuperellipseBorder(

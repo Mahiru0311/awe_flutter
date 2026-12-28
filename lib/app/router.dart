@@ -11,11 +11,13 @@ import '../screens/profile/login_screen.dart';
 import '../screens/profile/profile_screen.dart';
 import '../screens/profile/settings_screen.dart';
 import '../screens/search/search_screen.dart';
+import '../screens/wall/wall_screen.dart';
 import '../screens/watch/watch_screen.dart';
 import '../theme/palette.dart';
 
 enum AppRouteType {
   feed,
+  wall,
   watch,
   live,
   search,
@@ -34,6 +36,7 @@ class AppRoute {
   final Author? author;
 
   static const feed = AppRoute._(AppRouteType.feed);
+  static const wall = AppRoute._(AppRouteType.wall);
   static const live = AppRoute._(AppRouteType.live);
   static const search = AppRoute._(AppRouteType.search);
   static const messages = AppRoute._(AppRouteType.messages);
@@ -49,6 +52,8 @@ class AppRoute {
     switch (type) {
       case AppRouteType.feed:
         return const WatchScreen(isMain: true);
+      case AppRouteType.wall:
+        return const WallScreen();
       case AppRouteType.live:
         return const LiveRoomScreen();
       case AppRouteType.watch:
@@ -88,6 +93,7 @@ class AppRouter extends ChangeNotifier {
 
   List<Post> posts = demoPosts;
   bool loadingFeed = false;
+  bool loadingMore = false;
   bool usingRealFeed = false;
   final Set<String> likedIds = {};
   final Set<String> collectedIds = {};
@@ -161,6 +167,44 @@ class AppRouter extends ChangeNotifier {
     } finally {
       loadingFeed = false;
       notifyListeners();
+    }
+  }
+
+  /// 触底无限加载更多真实视频（双源去重追加，避免刷到尽头）
+  Future<void> loadMoreFeed() async {
+    if (loadingFeed || loadingMore) return;
+    loadingMore = true;
+    try {
+      List<Post> fetched = const [];
+      if (bridge.isLoggedIn && bridge.isReady) {
+        try {
+          fetched = await bridge.fetchRecommendedFeed();
+        } catch (_) {
+          fetched = const [];
+        }
+      }
+      if (fetched.isEmpty) {
+        fetched = await AppFeed.fetchRealPosts();
+      }
+      if (fetched.isNotEmpty) {
+        final existing = usingRealFeed
+            ? posts.map((p) => p.id).toSet()
+            : <String>{};
+        final fresh = fetched.where((p) => existing.add(p.id)).toList();
+        if (fresh.isNotEmpty) {
+          posts = usingRealFeed ? [...posts, ...fresh] : fresh;
+          usingRealFeed = true;
+          for (final p in fresh) {
+            if (p.userDigged) likedIds.add(p.id);
+            if (p.isCollected) collectedIds.add(p.id);
+          }
+          notifyListeners();
+        }
+      }
+    } catch (_) {
+      // 静默失败，下次滑到末尾会再次尝试
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -302,10 +346,10 @@ class AppRouter extends ChangeNotifier {
   }
 
   bool get isImmersive =>
-      stack.isNotEmpty &&
-      (stack.last.type == AppRouteType.feed ||
-          stack.last.type == AppRouteType.watch ||
-          stack.last.type == AppRouteType.live);
+      stack.isEmpty ||
+      stack.last.type == AppRouteType.feed ||
+      stack.last.type == AppRouteType.watch ||
+      stack.last.type == AppRouteType.live;
 
   void open(AppRoute route) {
     final nav = navigatorKey.currentState;

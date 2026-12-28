@@ -41,11 +41,10 @@ abstract final class AweMotion {
   );
 
   /// 图集翻页跳转（gallery_view animateToPage）
-  static final SpringDescription snappy =
-      SpringDescription.withDurationAndBounce(
-        duration: const Duration(milliseconds: 220),
-        bounce: 0.1,
-      );
+  static final SpringDescription snappy = SpringDescription.withDurationAndBounce(
+    duration: const Duration(milliseconds: 220),
+    bounce: 0.1,
+  );
 
   static const Duration tabDuration = fadeTabDuration; // 220ms
   static const Curve tabCurve = fadeTabCurve;

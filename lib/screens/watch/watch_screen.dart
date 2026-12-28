@@ -73,9 +73,19 @@ class _WatchScreenState extends State<WatchScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.isMain) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final router = RouterScope.of(context);
+        if (!router.usingRealFeed && !router.loadingFeed) {
+          router.loadRealFeed();
+        }
+      });
+    }
     _clockTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted || !_playing) return;
       final posts = RouterScope.of(context).posts;
+      if (posts.isEmpty) return;
       final post = posts[_currentIndex % posts.length];
       if (post.isLive || post.isGallery || post.durationSeconds <= 0) return;
       if (post.videoUrl != null && post.videoUrl!.isNotEmpty) return;
@@ -249,6 +259,9 @@ class _WatchScreenState extends State<WatchScreen> {
                               preId: prevIdx >= 0 ? posts[prevIdx].id : '',
                               preSeen: prevIdx >= 0,
                             );
+                            if (idx >= posts.length - 3) {
+                              router.loadMoreFeed();
+                            }
                           },
                           itemBuilder: (context, idx) {
                             final item = posts[idx];
@@ -334,7 +347,7 @@ class _WatchScreenState extends State<WatchScreen> {
                       ToolStripItem(
                         title: '首页',
                         glyph: AweGlyphs.grid,
-                        onTap: () => Navigator.of(context).maybePop(),
+                        onTap: () => router.open(AppRoute.wall),
                       ),
                       ToolStripItem(
                         title: '我',

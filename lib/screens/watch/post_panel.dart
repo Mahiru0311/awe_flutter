@@ -81,7 +81,6 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
   @override
   Widget build(BuildContext context) {
     final screenH = MediaQuery.sizeOf(context).height;
-    final darkScheme = ColorScheme.of(context);
     final closedBottom = widget.bottomPad + 14;
     const closedHeight = 54.0;
     const closedRadius = 27.0;
@@ -131,16 +130,23 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
               height: height,
               child: LiquidGlassFade(
                 opacity: AlwaysStoppedAnimation(panelAlpha),
-                child: CustomPaint(
-                  foregroundPainter: _GlassRimPainter(
-                    rim: LiquidGlassRim.menu(darkScheme),
-                    radius: radius,
+                child: LiquidGlass(
+                  style: LiquidGlassStyle(
+                    tint: const Color(0xFF1C1C1E).withValues(alpha: 0.52),
+                    contrast: -0.25,
+                    blur: 4,
+                    saturation: 2.1,
+                    brightness: 1.0,
+                    rim: 0.14,
+                    rimWidth: 0.85,
+                    rimTail: 0.12,
+                    rimFocus: 0.8,
+                    rimAdded: 0.18,
+                    hairlineSide: 0.3,
                   ),
-                  child: LiquidGlass(
-                    style: LiquidGlassStyle.menu(darkScheme),
-                    borderRadius: BorderRadius.circular(radius),
-                    steadyFrost: true,
-                    child: Stack(
+                  borderRadius: BorderRadius.circular(radius),
+                  steadyFrost: true,
+                  child: Stack(
                       children: [
                         // 评论区全高滚动，直接穿过底部悬浮的三件套液态玻璃之下
                         Positioned.fill(
@@ -215,7 +221,6 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
                   ),
                 ),
               ),
-            ),
           ],
         );
       },
@@ -746,21 +751,6 @@ Widget _commentInitial(String name) => Container(
       ),
     );
 
-class _GlassRimPainter extends CustomPainter {
-  const _GlassRimPainter({required this.rim, required this.radius});
-
-  final LiquidGlassRim rim;
-  final double radius;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    rim.paintLine(canvas, Offset.zero & size, radius);
-  }
-
-  @override
-  bool shouldRepaint(_GlassRimPainter oldDelegate) =>
-      oldDelegate.rim != rim || oldDelegate.radius != radius;
-}
 
 /// 1:1 复刻 Awe/Shared/Composer.swift:47-81 + iOS 图三：
 /// 底部三件套（图片圆钮 / 「说点什么」胶囊含 @ / 表情圆钮）全部采用独立 LiquidGlass 悬浮在评论之上，

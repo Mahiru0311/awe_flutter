@@ -130,30 +130,64 @@ class AweNumericText extends StatelessWidget {
     final effectiveStyle = (style ?? const TextStyle()).copyWith(
       fontFeatures: const [FontFeature.tabularFigures()],
     );
+    final chars = text.split('');
     return ClipRect(
-      child: AnimatedSwitcher(
-        duration: duration,
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, anim) {
-          final incoming = child.key == ValueKey(text);
-          return FadeTransition(
-            opacity: anim,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: Offset(0, incoming ? 0.55 : -0.55),
-                end: Offset.zero,
-              ).animate(anim),
-              child: child,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (int i = 0; i < chars.length; i++)
+            _DigitSlot(
+              key: ValueKey('slot-${chars.length - i}'),
+              char: chars[i],
+              style: effectiveStyle,
+              duration: duration,
             ),
-          );
-        },
-        child: Text(
-          text,
-          key: ValueKey(text),
-          style: effectiveStyle,
-          softWrap: false,
-        ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DigitSlot extends StatelessWidget {
+  const _DigitSlot({
+    super.key,
+    required this.char,
+    required this.style,
+    required this.duration,
+  });
+
+  final String char;
+  final TextStyle style;
+  final Duration duration;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDigit = char.codeUnitAt(0) >= 48 && char.codeUnitAt(0) <= 57;
+    if (!isDigit) {
+      return Text(char, style: style, softWrap: false);
+    }
+    return AnimatedSwitcher(
+      duration: duration,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, anim) {
+        final incoming = child.key == ValueKey(char);
+        return FadeTransition(
+          opacity: anim,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: Offset(0, incoming ? 0.55 : -0.55),
+              end: Offset.zero,
+            ).animate(anim),
+            child: child,
+          ),
+        );
+      },
+      child: Text(
+        char,
+        key: ValueKey(char),
+        style: style,
+        softWrap: false,
       ),
     );
   }
