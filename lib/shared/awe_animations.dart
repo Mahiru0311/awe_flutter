@@ -2,7 +2,6 @@
 import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
-import 'package:prism_ui/prism_ui.dart';
 import 'glass_surface.dart';
 
 /// 1:1 对应 Awe 的 .contentTransition(.symbolEffect(.replace))
