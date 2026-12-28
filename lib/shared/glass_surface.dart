@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
@@ -167,7 +166,7 @@ class _AweGlassStyleTweenState
 }
 
 class _LiquidGlassStyleTweenObj extends Tween<LiquidGlassStyle> {
-  _LiquidGlassStyleTweenObj({super.begin, super.end});
+  _LiquidGlassStyleTweenObj({super.begin});
 
   @override
   LiquidGlassStyle lerp(double t) => LiquidGlassStyle.lerp(begin!, end!, t);
