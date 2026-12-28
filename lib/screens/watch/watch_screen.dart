@@ -62,6 +62,7 @@ class _WatchScreenState extends State<WatchScreen> {
   double? _pinchStartDist;
   bool _pinchTriggered = false;
   bool _showsPanel = false;
+  int _galleryIndex = 0;
 
   @override
   void initState() {
@@ -111,7 +112,17 @@ class _WatchScreenState extends State<WatchScreen> {
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
 
-    return Theme(
+    return PopScope(
+      canPop: !_showsPanel && !_clean,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_showsPanel) {
+          setState(() => _showsPanel = false);
+        } else if (_clean) {
+          setState(() => _clean = false);
+        }
+      },
+      child: Theme(
       data: AweTheme.dark(),
       child: Surface(
         color: AweColors.pageDark,
@@ -213,6 +224,7 @@ class _WatchScreenState extends State<WatchScreen> {
                           onPageChanged: (idx) {
                             setState(() {
                               _currentIndex = idx;
+                              _galleryIndex = 0;
                               _progress = 0.0;
                               _playing = true;
                             });
@@ -223,6 +235,11 @@ class _WatchScreenState extends State<WatchScreen> {
                               post: demoPosts[idx],
                               playing: _playing && idx == _currentIndex,
                               clean: _clean,
+                              onGalleryPageChanged: (i) {
+                                if (idx == _currentIndex) {
+                                  setState(() => _galleryIndex = i);
+                                }
+                              },
                             );
                           },
                         ),
@@ -254,7 +271,8 @@ class _WatchScreenState extends State<WatchScreen> {
               Positioned(
                 right: 14,
                 bottom: bottomPad + 80,
-                child: CornerButtons(
+                child: BarItemPresence(
+                  child: CornerButtons(
                   visible: !_clean && !_showsPanel,
                   badge: 2,
                   secondaryGlyph:
@@ -342,62 +360,116 @@ class _WatchScreenState extends State<WatchScreen> {
                     ],
                   ],
                 ),
+                ),
               ),
 
-              // 3.5) 左下角淡淡的「弹」字开关（点击展开玻璃设置面板）
-              if (!_clean && !_showsPanel && !post.isLive && !post.isGallery)
-                Positioned(
-                  left: 14,
-                  bottom: bottomPad + 76,
-                  child: DanmakuSwitch(
-                    isOn: _danmakuOn,
-                    lanes: _danmakuLanes,
-                    colorMode: _danmakuColorMode,
-                    onToggle: (v) => setState(() => _danmakuOn = v),
-                    onLanesChanged: (v) => setState(() => _danmakuLanes = v),
-                    onColorModeChanged: (v) =>
-                        setState(() => _danmakuColorMode = v),
-                  ),
-                ),
-
-              // 4) 底部唯一一条液态玻璃控制条（GlassBar）
+              // 4) 对齐 WatchScreen.swift:85-113：弹幕开关 → 文案 → GlassBar 统一竖排 Column，
+              //    无论文案 1 行还是 3 行，弹幕按钮与设置面板永远在文案上方，绝不遮挡！
               Positioned(
                 left: 14,
                 right: 14,
                 bottom: bottomPad + 14,
-                child: Center(
-                  child: AweGlassFade(
-                    visible: !_showsPanel,
-                    duration: const Duration(milliseconds: 180),
-                    child: GlassBar(
-                      post: post,
-                      progress: _progress,
-                      playing: _playing,
-                      liked: _likedIds.contains(post.id),
-                      clean: _clean,
-                      boost: _boost,
-                      rate: _rate,
-                      locksSpeed: _locksSpeed,
-                      onTogglePlay: () => setState(() => _playing = !_playing),
-                      onToggleLike: () {
-                        setState(() {
-                          if (_likedIds.contains(post.id)) {
-                            _likedIds.remove(post.id);
-                          } else {
-                            _likedIds.add(post.id);
-                          }
-                        });
-                      },
-                      onScrub: (v) => setState(() => _progress = v),
-                      onOpenPanel: () {
-                        HapticFeedback.lightImpact();
-                        setState(() => _showsPanel = true);
-                      },
-                      onExitClean: () => setState(() => _clean = false),
-                      onResetRate: () => setState(() => _rate = 1.0),
-                      onAuthorTap: () =>
-                          router.open(AppRoute.authorPage(post.author)),
-                    ),
+                child: AweGlassFade(
+                  visible: !_showsPanel,
+                  duration: const Duration(milliseconds: 160),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (!_clean && !post.isLive && !post.isGallery) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 4),
+                          child: DanmakuSwitch(
+                            isOn: _danmakuOn,
+                            lanes: _danmakuLanes,
+                            colorMode: _danmakuColorMode,
+                            onToggle: (v) => setState(() => _danmakuOn = v),
+                            onLanesChanged: (v) =>
+                                setState(() => _danmakuLanes = v),
+                            onColorModeChanged: (v) =>
+                                setState(() => _danmakuColorMode = v),
+                          ),
+                        ),
+                      ],
+                      if (!_clean)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 0, 68, 12),
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 220),
+                            child: Text(
+                              post.words,
+                              key: ValueKey('words-${post.id}'),
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.92),
+                                fontSize: 15,
+                                height: 1.4,
+                                shadows: const [
+                                  Shadow(
+                                    color: Color(0x88000000),
+                                    blurRadius: 10,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (!_clean && post.isGallery)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              for (int i = 0; i < 4; i++)
+                                AnimatedContainer(
+                                  duration: const Duration(milliseconds: 220),
+                                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                                  width: i == _galleryIndex ? 16 : 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(
+                                      alpha: i == _galleryIndex ? 0.92 : 0.35,
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      Center(
+                        child: GlassBar(
+                          post: post,
+                          progress: _progress,
+                          playing: _playing,
+                          liked: _likedIds.contains(post.id),
+                          clean: _clean,
+                          boost: _boost,
+                          rate: _rate,
+                          locksSpeed: _locksSpeed,
+                          onTogglePlay: () =>
+                              setState(() => _playing = !_playing),
+                          onToggleLike: () {
+                            setState(() {
+                              if (_likedIds.contains(post.id)) {
+                                _likedIds.remove(post.id);
+                              } else {
+                                _likedIds.add(post.id);
+                              }
+                            });
+                          },
+                          onScrub: (v) => setState(() => _progress = v),
+                          onOpenPanel: () {
+                            HapticFeedback.lightImpact();
+                            setState(() => _showsPanel = true);
+                          },
+                          onExitClean: () => setState(() => _clean = false),
+                          onResetRate: () => setState(() => _rate = 1.0),
+                          onAuthorTap: () =>
+                              router.open(AppRoute.authorPage(post.author)),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -408,6 +480,16 @@ class _WatchScreenState extends State<WatchScreen> {
                   visible: _showsPanel,
                   post: post,
                   bottomPad: bottomPad,
+                  liked: _likedIds.contains(post.id),
+                  onToggleLike: () {
+                    setState(() {
+                      if (_likedIds.contains(post.id)) {
+                        _likedIds.remove(post.id);
+                      } else {
+                        _likedIds.add(post.id);
+                      }
+                    });
+                  },
                   onClose: () => setState(() => _showsPanel = false),
                 ),
               ),
@@ -415,6 +497,7 @@ class _WatchScreenState extends State<WatchScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 }
@@ -424,11 +507,13 @@ class _VideoCanvas extends StatelessWidget {
     required this.post,
     required this.playing,
     required this.clean,
+    this.onGalleryPageChanged,
   });
 
   final Post post;
   final bool playing;
   final bool clean;
+  final ValueChanged<int>? onGalleryPageChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -443,26 +528,8 @@ class _VideoCanvas extends StatelessWidget {
       return Stack(
         fit: StackFit.expand,
         children: [
-          GalleryView(slides: slides),
-          if (!clean)
-            Positioned(
-              left: 18,
-              right: 84,
-              bottom: 108,
-              child: Text(
-                post.words,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.92),
-                  fontSize: 15,
-                  height: 1.4,
-                  shadows: const [
-                    Shadow(color: Color(0x88000000), blurRadius: 10),
-                  ],
-                ),
-              ),
-            ),
+          GalleryView(slides: slides, onPageChanged: onGalleryPageChanged),
+
         ],
       );
     }
@@ -514,25 +581,7 @@ class _VideoCanvas extends StatelessWidget {
               ),
             ),
           ),
-          if (!clean)
-            Positioned(
-              left: 18,
-              right: 84,
-              bottom: post.isGallery ? 104 : 114,
-              child: Text(
-                post.words,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.92),
-                  fontSize: 15,
-                  height: 1.4,
-                  shadows: const [
-                    Shadow(color: Color(0x88000000), blurRadius: 10),
-                  ],
-                ),
-              ),
-            ),
+
         ],
       ),
     );

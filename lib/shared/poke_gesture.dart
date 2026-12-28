@@ -4,8 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
-import '../../shared/awe_glyphs.dart';
-import '../../theme/palette.dart';
+import 'awe_glyphs.dart';
+import '../theme/palette.dart';
 
 /// 单颗飘出的点赞爱心数据（1:1 对齐 Awe/Shared/Poke.swift）
 class PokeHeart {

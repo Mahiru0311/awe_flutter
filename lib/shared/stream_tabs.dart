@@ -25,7 +25,7 @@ class StreamTabs extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         for (int i = 0; i < StreamKind.values.length; i++) ...[
-          if (i > 0) const SizedBox(width: 16),
+          if (i > 0) const SizedBox(width: 14),
           _TextTab(
             title: StreamKind.values[i].title,
             isOn: router.stream == StreamKind.values[i],
@@ -89,7 +89,7 @@ class _TextTab extends StatelessWidget {
                 Text(
                   title,
                   style: TextStyle(
-                    fontSize: 22,
+                    fontSize: 19,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.3,
                     color: color,

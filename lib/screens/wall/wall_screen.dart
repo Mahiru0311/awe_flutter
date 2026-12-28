@@ -9,12 +9,12 @@ import '../../shared/card_wall.dart';
 import '../../shared/glass_surface.dart';
 import '../../shared/stream_tabs.dart';
 import '../../theme/palette.dart';
+import '../watch/watch_screen.dart';
 
-/// 对应 Awe/Wall/WallScreen.swift：
-/// - 严格使用 FlClash 原厂 LiquidGlassStyle.pill(scheme)（blur:0, haze:0.72, hazeBlur:15.6, saturation:1.925/2.1, rim:0.35），
-///   绝不再用不透明 tint 覆盖折射感！
-/// - 滚动体包在 RepaintBoundary + 单次 LiquidGlassHost 内，确保 Android 60/120fps 流畅滚动不掉帧
-/// - StreamTabs 为原版纯文字大字行，CardWall 为纯实色卡片
+/// 1:1 复刻 Awe/Wall/WallScreen.swift + FlClash profiles/add.dart：
+/// - 单行顶部栏：左侧 StreamTabs，右侧无底纯 search + 圆形液态玻璃「...」；
+/// - 「...」直接使用 prism_ui 原生 PopupAnchor + PopupMenu + PopupMenuItem，
+///   完整复用 FlClash 配置页左上角「+」的 iOS 27 液态水滴融化/回缩展开动画！
 class WallScreen extends StatefulWidget {
   const WallScreen({super.key});
 
@@ -62,7 +62,7 @@ class _WallScreenState extends State<WallScreen> {
                   controller: _scroll,
                   padding: EdgeInsets.fromLTRB(
                     12,
-                    topPad + 64,
+                    topPad + 58,
                     12,
                     bottomPad + 92 + dockInset,
                   ),
@@ -73,222 +73,210 @@ class _WallScreenState extends State<WallScreen> {
                   label: '下拉刷新',
                   refreshingLabel: '正在更新…',
                   sliver: SliverToBoxAdapter(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // 原版 StreamTabs：纯文字大字行，无液态玻璃
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(4, 2, 4, 12),
-                          child: StreamTabs(
-                            onLiveTap: () => router.open(AppRoute.live),
-                            onCityTap: () =>
-                                router.showNotice('切换城市（待接入 Regions.json）'),
-                          ),
-                        ),
-                        CardWall(
-                          posts: demoPosts,
-                          onBeforeOpen: router.setResumeIndex,
-                        ),
-                      ],
+                    child: CardWall(
+                      posts: demoPosts,
+                      onBeforeOpen: router.setResumeIndex,
                     ),
                   ),
                 ),
               ),
             ),
 
-          // 顶部悬浮液态玻璃操作栏：100% 原厂 FlClash LiquidGlassStyle.pill + GooSurface
-          Positioned(
-            top: topPad + 8,
-            left: 14,
-            right: 14,
-            child: LiquidGlassGroup(
+            // 单行顶部栏（对齐 WallScreen.swift + iOS 实机图七/图八）
+            Positioned(
+              top: topPad + 6,
+              left: 14,
+              right: 12,
               child: Row(
                 children: [
-                  AweGlassPill(
-                    height: 44,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    onTap: () => router.open(AppRoute.feed),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: const BoxDecoration(
-                            color: AweColors.brand,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 7),
-                        Text(
-                          'Awe',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
-                            color: scheme.onSurface,
-                          ),
-                        ),
-                      ],
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: StreamTabs(
+                        onLiveTap: () => router.open(AppRoute.live),
+                        onCityTap: () =>
+                            router.showNotice('切换城市（待接入 Regions.json）'),
+                      ),
                     ),
                   ),
-                  const Spacer(),
-                  // 对齐 WallScreen.swift:43-48：搜索图标无液态玻璃底（sharedBackgroundVisibility(.hidden)）
-                  _IconPill(
+                  const SizedBox(width: 6),
+                  // 搜索图标：无液态玻璃底（WallScreen.swift:43-48）
+                  _PlainIconBtn(
                     glyph: AweGlyphs.search,
                     onTap: () => router.open(AppRoute.search),
                   ),
-                  const SizedBox(width: 6),
-                  // 对齐 WallScreen.swift:49-52：仅「消息」与「我」编组进右上角液态玻璃胶囊
-                  AweGooPillRow(
-                    spacing: 8,
-                    children: [
-                      _IconPill(
-                        glyph: AweGlyphs.message,
-                        badge: true,
-                        onTap: () => router.open(AppRoute.messages),
+                  const SizedBox(width: 4),
+                  // 直接复用 FlClash add.dart 同款 prism_ui 原生 PopupAnchor + PopupMenu！
+                  PopupAnchor(
+                    targetBuilder: (open) => AweGlassPill(
+                      height: 40,
+                      padding: EdgeInsets.zero,
+                      onTap: open,
+                      child: SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Center(
+                          child: GlyphIcon(
+                            AweGlyphs.more,
+                            size: 20,
+                            color: scheme.onSurface,
+                          ),
+                        ),
                       ),
-                      _IconPill(
-                        glyph: AweGlyphs.person,
-                        onTap: () => router.open(AppRoute.me),
-                      ),
-                    ],
+                    ),
+                    popupBuilder: (_) => PopupMenu(
+                      items: [
+                        PopupMenuItem(
+                          glyph: AweGlyphs.message,
+                          label: '消息',
+                          onPressed: () => router.open(AppRoute.messages),
+                        ),
+                        PopupMenuItem(
+                          glyph: AweGlyphs.person,
+                          label: '我',
+                          onPressed: () => router.open(AppRoute.me),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
-          ),
 
-          // 底部「继续观看」悬浮胶囊：原厂 LiquidGlassStyle.pill（通透雾化 + 边缘高光）
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: bottomPad + 18,
-            child: Center(
-              child: AweGlassFade(
-                visible: router.showResumePill && !router.useFloatingDock,
-                child: Builder(
-                  builder: (context) {
-                    final post =
-                        demoPosts[router.lastWatchedIndex % demoPosts.length];
-                    return ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 240),
-                      child: AweGlassPill(
-                        height: 48,
-                        padding: const EdgeInsets.fromLTRB(7, 0, 10, 0),
-                        pullPastEdges: true,
-                        maxGrowth: 12,
-                        onTap: () =>
-                            router.open(AppRoute.watch(router.lastWatchedIndex)),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            // 对齐 WallScreen.swift:77：34×34 圆角封面缩略图
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(10),
-                                gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: post.gradient,
+            // 底部「回到刚才的视频」悬浮胶囊（对齐 WallScreen.swift:70-93）
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: bottomPad + 18,
+              child: Center(
+                child: AweGlassFade(
+                  visible: router.showResumePill && !router.useFloatingDock,
+                  child: Builder(
+                    builder: (context) {
+                      final post =
+                          demoPosts[router.lastWatchedIndex % demoPosts.length];
+                      // 对齐 WallScreen.swift:90 matchedTransitionSource(id: "pill", in: zoom)
+                      // 使用 prism_ui 原生 OpenContainer(zoom)：点击从胶囊原地缩放展开到 WatchScreen，返回时缩回胶囊！
+                      final pillShape = RoundedSuperellipseBorder(
+                        borderRadius: BorderRadius.circular(24),
+                      );
+                      return ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 240),
+                        child: OpenContainer<void>(
+                          closedShape: pillShape,
+                          transition: OpenContainerTransition.zoom,
+                          openBuilder: (context, _) =>
+                              WatchScreen(initialIndex: router.lastWatchedIndex),
+                          closedBuilder: (context, open) => AweGlassPill(
+                            height: 48,
+                            padding: const EdgeInsets.fromLTRB(7, 0, 10, 0),
+                            pullPastEdges: true,
+                            maxGrowth: 12,
+                            onTap: open,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: post.gradient,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Flexible(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '回到刚才的视频',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      height: 1.15,
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '回到刚才的视频',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          height: 1.15,
+                                          color: scheme.onSurface,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 1),
+                                      Text(
+                                        post.author.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          height: 1.15,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 26,
+                                  child: Center(
+                                    child: GlyphIcon(
+                                      post.isGallery
+                                          ? AweGlyphs.photos
+                                          : AweGlyphs.play,
+                                      size: 13,
+                                      fill: post.isGallery ? 0 : 1,
                                       color: scheme.onSurface,
                                     ),
                                   ),
-                                  const SizedBox(height: 1),
-                                  Text(
-                                    post.author.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      height: 1.15,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            SizedBox(
-                              width: 26,
-                              child: Center(
-                                child: GlyphIcon(
-                                  post.isGallery
-                                      ? AweGlyphs.photos
-                                      : AweGlyphs.play,
-                                  size: 13,
-                                  fill: post.isGallery ? 0 : 1,
-                                  color: scheme.onSurface,
                                 ),
-                              ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
 
-          // 可选：FlClash 原版悬浮 NavigationDock
-          if (router.useFloatingDock)
-            PositionedDirectional(
-              start: 0,
-              end: 0,
-              bottom: bottomPad + 6,
-              child: NavigationDock(
-                destinations: const [
-                  NavigationDockDestination(glyph: AweGlyphs.wall, label: '首页'),
-                  NavigationDockDestination(glyph: AweGlyphs.play, label: '视频'),
-                  NavigationDockDestination(glyph: AweGlyphs.message, label: '消息'),
-                  NavigationDockDestination(glyph: AweGlyphs.person, label: '我'),
-                ],
-                selectedIndex: _dockIndex,
-                onSelected: (index) {
-                  setState(() => _dockIndex = index);
-                  if (index == 1) router.open(AppRoute.feed);
-                  if (index == 2) router.open(AppRoute.messages);
-                  if (index == 3) router.open(AppRoute.me);
-                },
+            // 可选：FlClash 原版悬浮 NavigationDock
+            if (router.useFloatingDock)
+              PositionedDirectional(
+                start: 0,
+                end: 0,
+                bottom: bottomPad + 6,
+                child: NavigationDock(
+                  destinations: const [
+                    NavigationDockDestination(glyph: AweGlyphs.wall, label: '首页'),
+                    NavigationDockDestination(glyph: AweGlyphs.play, label: '视频'),
+                    NavigationDockDestination(glyph: AweGlyphs.message, label: '消息'),
+                    NavigationDockDestination(glyph: AweGlyphs.person, label: '我'),
+                  ],
+                  selectedIndex: _dockIndex,
+                  onSelected: (index) {
+                    setState(() => _dockIndex = index);
+                    if (index == 1) router.open(AppRoute.feed);
+                    if (index == 2) router.open(AppRoute.messages);
+                    if (index == 3) router.open(AppRoute.me);
+                  },
+                ),
               ),
-            ),
-        ],
-      ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _IconPill extends StatelessWidget {
-  const _IconPill({
-    required this.glyph,
-    required this.onTap,
-    this.badge = false,
-  });
+class _PlainIconBtn extends StatelessWidget {
+  const _PlainIconBtn({required this.glyph, required this.onTap});
 
   final Glyph glyph;
   final VoidCallback onTap;
-  final bool badge;
 
   @override
   Widget build(BuildContext context) {
@@ -297,26 +285,10 @@ class _IconPill extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: SizedBox(
-        width: 44,
-        height: 44,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            GlyphIcon(glyph, size: 20, color: scheme.onSurface),
-            if (badge)
-              Positioned(
-                top: 10,
-                right: 10,
-                child: Container(
-                  width: 7,
-                  height: 7,
-                  decoration: const BoxDecoration(
-                    color: AweColors.brand,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              ),
-          ],
+        width: 40,
+        height: 40,
+        child: Center(
+          child: GlyphIcon(glyph, size: 20, color: scheme.onSurface),
         ),
       ),
     );

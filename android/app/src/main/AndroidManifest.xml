@@ -3,7 +3,8 @@
     <application
         android:label="Awe"
         android:name="${applicationName}"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"

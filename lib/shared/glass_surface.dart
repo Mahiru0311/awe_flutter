@@ -221,11 +221,15 @@ class AweGlassPill extends StatelessWidget {
       shadows: shadows,
       steadyFrost: steadyFrost,
       onTap: onTap,
-      child: Container(
+      child: SizedBox(
         height: height,
-        padding: padding,
-        alignment: Alignment.center,
-        child: child,
+        child: Padding(
+          padding: padding,
+          child: Center(
+            widthFactor: 1.0,
+            child: child,
+          ),
+        ),
       ),
     );
 

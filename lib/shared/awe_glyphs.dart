@@ -441,4 +441,40 @@ abstract final class AweGlyphs {
       GlyphVertex(17.5, 14.5),
     ], role: GlyphRole.line),
   ]);
+
+  /// 收藏五角星 / star（复用 FlClash AppGlyphs.star）
+  static const star = Glyph([
+    GlyphPolyline([
+      GlyphVertex(12, 3.2, 1.2),
+      GlyphVertex(14.41, 9.48, 0.6),
+      GlyphVertex(21.13, 9.83, 1.2),
+      GlyphVertex(15.9, 14.07, 0.6),
+      GlyphVertex(17.64, 20.57, 1.2),
+      GlyphVertex(12, 16.9, 0.6),
+      GlyphVertex(6.36, 20.57, 1.2),
+      GlyphVertex(8.1, 14.07, 0.6),
+      GlyphVertex(2.87, 9.83, 1.2),
+      GlyphVertex(9.59, 9.48, 0.6),
+    ], closed: true),
+  ]);
+
+  /// 表情 / face.smiling（评论区输入框）
+  static const smile = Glyph([
+    GlyphCircle(12, 12, 8.6),
+    GlyphCircle(9.0, 10.0, 1.0, role: GlyphRole.detail, solid: true),
+    GlyphCircle(15.0, 10.0, 1.0, role: GlyphRole.detail, solid: true),
+    GlyphArc(12, 11.4, 4.6, math.pi * 0.18, math.pi * 0.64, role: GlyphRole.detail),
+  ]);
+
+  /// @ 艾特 / at（评论区输入框）
+  static const at = Glyph([
+    GlyphCircle(12, 12, 3.6),
+    GlyphArc(12, 12, 8.2, math.pi * 0.25, math.pi * 1.75, role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(15.6, 9.2),
+      GlyphVertex(15.6, 13.8, 1.6),
+      GlyphVertex(18.6, 14.8, 1.4),
+      GlyphVertex(20.2, 12.0),
+    ], role: GlyphRole.line),
+  ]);
 }

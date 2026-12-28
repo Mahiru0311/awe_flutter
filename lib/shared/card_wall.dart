@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:flutter/widgets.dart';
+import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../app/models.dart';
 import '../screens/watch/watch_screen.dart';
+import '../shared/awe_glyphs.dart';
 import '../theme/palette.dart';
 
 /// 对应 Awe/Shared/CardWall.swift 的响应式瀑布流（手机 2 列 / 平板 3-4 列）
@@ -121,31 +123,46 @@ class _WallCard extends StatelessWidget {
                       ),
                       child: Stack(
                         children: [
-                          if (post.isGallery)
-                            Positioned(
-                              top: 8,
-                              right: 8,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: const Color(0x66000000),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 3,
-                                  ),
-                                  child: Text(
-                                    '图集',
-                                    style: TextStyle(
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: post.isGallery
+                                ? DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x66000000),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 3,
+                                      ),
+                                      child: Text(
+                                        '图集',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : Container(
+                                    width: 22,
+                                    height: 22,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0x5A000000),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: const GlyphIcon(
+                                      AweGlyphs.play,
+                                      size: 11,
+                                      fill: 1,
                                       color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                ),
-                              ),
-                            ),
+                          ),
                           Positioned(
                             left: 8,
                             bottom: 8,
@@ -210,6 +227,12 @@ class _WallCard extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            GlyphIcon(
+                              AweGlyphs.heart,
+                              size: 13,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 3),
                             Text(
                               post.likesLabel,
                               style: TextStyle(
