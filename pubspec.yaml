@@ -1,0 +1,24 @@
+name: awe_flutter
+description: Awe v1.1.0 1:1 Flutter Android port powered by FlClash prism_ui Liquid Glass.
+publish_to: "none"
+version: 1.1.0+2
+
+environment:
+  # 严格对齐 prism_ui v0.2.0 的环境要求
+  sdk: ">=3.10.0 <4.0.0"
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # FlClash 开源液态玻璃组件库（GPL-3.0），pub.dev 发布版
+  prism_ui: ^0.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  # prism_ui 是纯 WidgetsApp 体系（不依赖 Material），shader 由 prism_ui 包自身声明
+  uses-material-design: false
