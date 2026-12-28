@@ -6,7 +6,7 @@ import 'package:prism_ui/prism_ui.dart';
 /// 为 prism_ui 组件（PopupAnchor / Dialog / SearchField / 文本选择菜单等）
 /// 提供必需的 UiLocalizations 中文实现，修复右上角 PopupAnchor 点击时因缺少 delegate 抛空指针导致无法展开的问题。
 class AweUiLocalizations extends UiLocalizations {
-  const AweUiLocalizations();
+  AweUiLocalizations();
 
   static const LocalizationsDelegate<UiLocalizations> delegate =
       _AweUiLocalizationsDelegate();
@@ -81,7 +81,7 @@ class _AweUiLocalizationsDelegate
 
   @override
   Future<UiLocalizations> load(Locale locale) =>
-      SynchronousFuture<UiLocalizations>(const AweUiLocalizations());
+      SynchronousFuture<UiLocalizations>(AweUiLocalizations());
 
   @override
   bool shouldReload(_AweUiLocalizationsDelegate old) => false;

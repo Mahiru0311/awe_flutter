@@ -601,11 +601,11 @@ class _WatchScreenState extends State<WatchScreen> {
                               ),
                               SizedBox(height: 14),
                               Text(
-                                '· 左右滑动：切换频道（推荐 / 关注 / 同城 / 直播）
-· 双指张开：进入清屏模式
-· 双指捏合：退出清屏模式
-· 进度条上滑：展开评论区
-· 长按画面：倍速播放',
+                                '· 左右滑动：切换频道（推荐 / 关注 / 同城 / 直播）\n'
+                                '· 双指张开：进入清屏模式\n'
+                                '· 双指捏合：退出清屏模式\n'
+                                '· 进度条上滑：展开评论区\n'
+                                '· 长按画面：倍速播放',
                                 style: TextStyle(
                                   color: Color(0xDDFFFFFF),
                                   fontSize: 13.5,
