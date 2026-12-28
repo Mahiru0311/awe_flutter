@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../core/app_feed.dart';
 import '../../shared/awe_animations.dart';
+import '../../shared/glass_surface.dart';
 
 /// 1:1 复刻 Awe/Feed/GalleryView.swift + PageBar.swift：
 /// - 有真实 imageUrls 时通过 Image.network（携带抖音请求头）加载真实图集，失败或离线回退到渐变占位；
