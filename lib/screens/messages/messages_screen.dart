@@ -27,10 +27,10 @@ class MessagesScreen extends StatelessWidget {
 
     return Surface(
       color: AweColors.page(context),
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: AweGlassHost(
+      child: AweGlassHost(
+        child: Stack(
+          children: [
+            Positioned.fill(
               child: ListView.builder(
                 padding: EdgeInsets.fromLTRB(16, topPad + 70, 16, 28),
                 itemCount: chats.length,
@@ -125,7 +125,7 @@ class MessagesScreen extends StatelessWidget {
                     ),
                   );
                 },
-              ),
+              
             ),
           ),
           Positioned(
@@ -165,6 +165,7 @@ class MessagesScreen extends StatelessWidget {
             ),
           ),
         ],
+      )
       ),
     );
   }

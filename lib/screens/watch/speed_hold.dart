@@ -36,6 +36,7 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
   Timer? _holdTimer;
   Offset? _downPos;
   Offset _origin = Offset.zero;
+  int _pointers = 0;
   bool _active = false;
   bool _locks = false;
   double _boost = 2.0;
@@ -47,6 +48,13 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
   }
 
   void _onPointerDown(PointerDownEvent e) {
+    _pointers++;
+    if (_pointers >= 2) {
+      // 双指捏合/清屏时不触发长按倍速
+      _holdTimer?.cancel();
+      _downPos = null;
+      return;
+    }
     if (!widget.enabled) return;
     _downPos = e.localPosition;
     _holdTimer?.cancel();
@@ -90,6 +98,7 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
   }
 
   void _end({required bool cancelled}) {
+    if (_pointers > 0) _pointers--;
     _holdTimer?.cancel();
     _downPos = null;
     if (!_active) return;

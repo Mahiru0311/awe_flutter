@@ -66,8 +66,8 @@ class _CornerButtonsState extends State<CornerButtons> {
   }
 
   int? _pointedFromDelta(Offset delta) {
-    // 工具条向上展开：从按钮中心往上每 _cellHeight 一格
-    final up = -delta.dy - 26;
+    // 工具条向上展开：从按钮中心(26) + 间距(10) + 底边(1) = 37dp 起算
+    final up = -delta.dy - 37;
     if (up < 0) return null;
     final idxFromBottom = (up / CornerButtons._cellHeight).floor();
     final idx = widget.tools.length - 1 - idxFromBottom;

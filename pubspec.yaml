@@ -11,8 +11,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  # FlClash 开源液态玻璃组件库（GPL-3.0），pub.dev 发布版
-  prism_ui: ^0.2.0
+  # FlClash 开源液态玻璃组件库（GPL-3.0）
+  # 执行: git submodule add https://github.com/chen08209/prism_ui.git plugins/prism_ui
+  prism_ui:
+    path: plugins/prism_ui
 
 dev_dependencies:
   flutter_test:

@@ -1,4 +1,4 @@
-package com.mahiru.awe
+package com.huami.awe
 
 import io.flutter.embedding.android.FlutterActivity
 

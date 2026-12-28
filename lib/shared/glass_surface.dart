@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
@@ -166,7 +167,7 @@ class _AweGlassStyleTweenState
 }
 
 class _LiquidGlassStyleTweenObj extends Tween<LiquidGlassStyle> {
-  _LiquidGlassStyleTweenObj({super.begin});
+  _LiquidGlassStyleTweenObj({super.begin, super.end});
 
   @override
   LiquidGlassStyle lerp(double t) => LiquidGlassStyle.lerp(begin!, end!, t);
@@ -378,9 +379,11 @@ class AweGooPillRow extends StatelessWidget {
         children: [
           for (int i = 0; i < children.length; i++) ...[
             if (i > 0) SizedBox(width: spacing),
-            GooPane(
-              child: ElasticPress(
-                maxGrowth: 10,
+            // 对齐 prism_ui/lib/button.dart:98 与 goo.dart:86：
+            // ElasticPress 必须包裹在 GooPane 外层，GooPane 才能 followPresses 让整块液态玻璃跟着拉伸融合
+            ElasticPress(
+              maxGrowth: 10,
+              child: GooPane(
                 child: children[i],
               ),
             ),
@@ -414,6 +417,7 @@ class AweElasticControl extends StatefulWidget {
 class _AweElasticControlState extends State<AweElasticControl>
     with SingleTickerProviderStateMixin {
   Offset _touchLocal = Offset.zero;
+  Offset? _downPos;
   bool _isDown = false;
 
   late final AnimationController _glowFade = AnimationController(
@@ -428,22 +432,33 @@ class _AweElasticControlState extends State<AweElasticControl>
     super.dispose();
   }
 
-  void _down(Offset pos) {
-    _touchLocal = pos;
+  void _down(PointerDownEvent e) {
+    _downPos = e.localPosition;
+    _touchLocal = e.localPosition;
     _isDown = true;
     _glowFade.forward();
   }
 
-  void _move(Offset pos) {
+  void _move(PointerMoveEvent e) {
     if (_isDown) {
-      setState(() => _touchLocal = pos);
+      setState(() => _touchLocal = e.localPosition);
     }
   }
 
-  void _up({bool fireTap = false}) {
+  void _up(PointerUpEvent e) {
+    final start = _downPos;
+    _downPos = null;
     _isDown = false;
     _glowFade.reverse();
-    if (fireTap) widget.onTap?.call();
+    if (start != null && (e.localPosition - start).distance < 12) {
+      widget.onTap?.call();
+    }
+  }
+
+  void _cancel(PointerCancelEvent e) {
+    _downPos = null;
+    _isDown = false;
+    _glowFade.reverse();
   }
 
   @override
@@ -451,12 +466,12 @@ class _AweElasticControlState extends State<AweElasticControl>
     return ElasticPress(
       pullPastEdges: widget.pullPastEdges,
       maxGrowth: widget.maxGrowth,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (d) => _down(d.localPosition),
-        onPanUpdate: (d) => _move(d.localPosition),
-        onTapUp: (_) => _up(fireTap: true),
-        onTapCancel: _up,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _down,
+        onPointerMove: _move,
+        onPointerUp: _up,
+        onPointerCancel: _cancel,
         child: AnimatedBuilder(
           animation: _glowFade,
           builder: (context, _) {

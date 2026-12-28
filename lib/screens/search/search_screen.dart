@@ -118,10 +118,10 @@ class _SearchScreenState extends State<SearchScreen> {
 
     return Surface(
       color: AweColors.page(context),
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: AweGlassHost(
+      child: AweGlassHost(
+        child: Stack(
+          children: [
+            Positioned.fill(
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth >= 800;
@@ -170,7 +170,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     ],
                   );
                 },
-              ),
+              
             ),
           ),
 
@@ -303,6 +303,7 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
         ],
+      )
       ),
     );
   }
@@ -325,15 +326,29 @@ class _SearchScreenState extends State<SearchScreen> {
             const Spacer(),
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () => setState(_history.clear),
+              onTap: () {
+                HapticFeedback.lightImpact();
+                setState(_history.clear);
+              },
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Text(
-                  '清空',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12.5,
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GlyphIcon(
+                      AweGlyphs.trash,
+                      size: 13.5,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '清空',
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

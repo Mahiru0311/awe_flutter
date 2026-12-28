@@ -11,9 +11,10 @@ import 'glass_surface.dart';
 /// 1:1 复刻 Awe/Shared/StreamTabs.swift + TextTab.swift：
 /// 原版是纯文字大字行（当前为正文色，其余压淡），没有任何液态玻璃底！
 class StreamTabs extends StatelessWidget {
-  const StreamTabs({super.key, this.onCityTap});
+  const StreamTabs({super.key, this.onCityTap, this.onLiveTap});
 
   final VoidCallback? onCityTap;
+  final VoidCallback? onLiveTap;
 
   @override
   Widget build(BuildContext context) {
@@ -35,6 +36,10 @@ class StreamTabs extends StatelessWidget {
             onTap: () {
               final s = StreamKind.values[i];
               HapticFeedback.selectionClick();
+              if (s == StreamKind.live && onLiveTap != null) {
+                onLiveTap!();
+                return;
+              }
               if (s == StreamKind.nearby && router.stream == StreamKind.nearby) {
                 onCityTap?.call();
                 return;
@@ -124,42 +129,90 @@ class StreamFlash extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = ColorScheme.of(context);
+    // 对齐 StreamTabs.swift:69-95：y: -8 位移淡入淡出 + 标题切换 + 底部频道指示胶囊点
     return AweGlassFade(
       visible: visible,
-      child: AnimatedScale(
-        scale: visible ? 1.0 : 0.90,
-        duration: const Duration(milliseconds: 300),
-        curve: AweMotion.springCurve(AweMotion.droplet),
+      duration: const Duration(milliseconds: 280),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: visible ? 1.0 : 0.0),
+        duration: const Duration(milliseconds: 280),
+        curve: AweMotion.springCurve(AweMotion.travel),
+        builder: (context, t, child) {
+          final clamped = t.clamp(0.0, 1.0);
+          return Transform.translate(
+            offset: Offset(0, -8 * (1 - clamped)),
+            child: Transform.scale(
+              scale: 0.92 + 0.08 * clamped,
+              child: child,
+            ),
+          );
+        },
         child: AweGlassPill(
-          height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          height: 46,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
           style: LiquidGlassStyle.regular(scheme).copyWith(
             tint: const Color(0x26000000),
           ),
           onTap: onTap,
-          child: Row(
+          child: Column(
             mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: Text(
-                  stream.title,
-                  key: ValueKey(stream),
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
+                        child: child,
+                      ),
+                    ),
+                    child: Text(
+                      stream.title,
+                      key: ValueKey(stream),
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        height: 1.15,
+                        color: Colors.white,
+                      ),
+                    ),
                   ),
-                ),
+                  if (stream == StreamKind.nearby) ...[
+                    const SizedBox(width: 4),
+                    const GlyphIcon(
+                      AweGlyphs.chevronDown,
+                      size: 11,
+                      color: Colors.white,
+                    ),
+                  ],
+                ],
               ),
-              if (stream == StreamKind.nearby) ...[
-                const SizedBox(width: 4),
-                const GlyphIcon(
-                  AweGlyphs.chevronDown,
-                  size: 14,
-                  color: Colors.white,
-                ),
-              ],
+              const SizedBox(height: 5),
+              // 对齐 StreamTabs.swift:79-81：当前频道 12×3 亮白胶囊，其余 4×3 半透圆点
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int i = 0; i < StreamKind.values.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      width: StreamKind.values[i] == stream ? 12 : 4,
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(
+                          alpha: StreamKind.values[i] == stream ? 1.0 : 0.35,
+                        ),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
         ),

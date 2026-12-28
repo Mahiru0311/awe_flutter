@@ -5,7 +5,7 @@ import 'package:prism_ui/prism_ui.dart';
 import '../app/models.dart';
 import '../theme/palette.dart';
 
-enum AppRouteType { feed, watch, search, messages, me, author, settings }
+enum AppRouteType { feed, watch, live, search, messages, me, author, settings }
 
 class AppRoute {
   const AppRoute._(this.type, {this.postIndex, this.author});
@@ -15,12 +15,15 @@ class AppRoute {
   final Author? author;
 
   static const feed = AppRoute._(AppRouteType.feed);
+  static const live = AppRoute._(AppRouteType.live);
   static const search = AppRoute._(AppRouteType.search);
   static const messages = AppRoute._(AppRouteType.messages);
   static const me = AppRoute._(AppRouteType.me);
   static const settings = AppRoute._(AppRouteType.settings);
-  static AppRoute watch(int index) => AppRoute._(AppRouteType.watch, postIndex: index);
-  static AppRoute authorPage(Author a) => AppRoute._(AppRouteType.author, author: a);
+  static AppRoute watch(int index) =>
+      AppRoute._(AppRouteType.watch, postIndex: index);
+  static AppRoute authorPage(Author a) =>
+      AppRoute._(AppRouteType.author, author: a);
 }
 
 /// 对应 Awe/Shared/Navigation.swift 的全局路由与 UI 状态
@@ -38,7 +41,8 @@ class AppRouter extends ChangeNotifier {
   bool get isImmersive =>
       stack.isNotEmpty &&
       (stack.last.type == AppRouteType.feed ||
-          stack.last.type == AppRouteType.watch);
+          stack.last.type == AppRouteType.watch ||
+          stack.last.type == AppRouteType.live);
 
   void open(AppRoute route) {
     stack.add(route);

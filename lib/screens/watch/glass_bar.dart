@@ -141,17 +141,19 @@ class _GlassBarState extends State<GlassBar> {
                   steadyFrost: true,
                   child: Stack(
                     children: [
-                      // 播放进度亮色填充层
+                      // 播放进度亮色填充层（ClipRRect 防止低进度时圆角挤压变形）
                       if (!widget.post.isLive && !widget.post.isGallery)
                         Positioned.fill(
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: FractionallySizedBox(
-                              widthFactor: effectiveProgress,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(27),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(27),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: FractionallySizedBox(
+                                widthFactor: effectiveProgress,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.14),
+                                  ),
                                 ),
                               ),
                             ),
@@ -162,8 +164,17 @@ class _GlassBarState extends State<GlassBar> {
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 220),
+                            duration: const Duration(milliseconds: 280),
                             switchInCurve: AweMotion.tabCurve,
+                            switchOutCurve: Curves.easeInCubic,
+                            transitionBuilder: (child, anim) => FadeTransition(
+                              opacity: anim,
+                              child: ScaleTransition(
+                                scale: Tween<double>(begin: 0.96, end: 1.0)
+                                    .animate(anim),
+                                child: child,
+                              ),
+                            ),
                             child: _buildBarContent(currentSec, totalSec),
                           ),
                         ),
@@ -250,7 +261,7 @@ class _GlassBarState extends State<GlassBar> {
     }
 
     return Row(
-      key: const ValueKey('normal'),
+      key: ValueKey('normal-${widget.post.id}'),
       children: [
         GestureDetector(
           onTap: widget.onAuthorTap,

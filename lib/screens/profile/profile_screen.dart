@@ -57,10 +57,10 @@ class _ProfileView extends StatelessWidget {
 
     return Surface(
       color: AweColors.page(context),
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: AweGlassHost(
+      child: AweGlassHost(
+        child: Stack(
+          children: [
+            Positioned.fill(
               child: ListView(
                 padding: EdgeInsets.fromLTRB(14, topPad + 72, 14, 36),
                 children: [
@@ -135,7 +135,7 @@ class _ProfileView extends StatelessWidget {
                   const SizedBox(height: 22),
                   CardWall(posts: demoPosts.take(4).toList()),
                 ],
-              ),
+              
             ),
           ),
           Positioned(
@@ -184,6 +184,7 @@ class _ProfileView extends StatelessWidget {
             ),
           ),
         ],
+      )
       ),
     );
   }

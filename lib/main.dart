@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'app/router.dart';
+import 'screens/live/live_room_screen.dart';
 import 'screens/messages/messages_screen.dart';
 import 'screens/profile/profile_screen.dart';
 import 'screens/profile/settings_screen.dart';
@@ -18,8 +19,6 @@ void main() {
   runApp(const AweApp());
 }
 
-/// 对应 FlClash application.dart：直接使用 PrismApp 作为根组件，
-/// 自动挂载 LiquidGlassScope、HeroController、ThemeCrossFade 与 BannerHost。
 class AweApp extends StatefulWidget {
   const AweApp({super.key});
 
@@ -61,9 +60,6 @@ class _AweAppState extends State<AweApp> {
   }
 }
 
-/// 对应 AweApp.swift 的 RootView：
-/// - 全部子页面使用 prism_ui 的 CardPageRoute（iOS 27 实测 300ms 临界阻尼弹簧 + 全屏侧滑返回）
-/// - 全局顶部 Toast 使用 LiquidGlassStyle.banner + dropletSpring 缩放弹入
 class _RootView extends StatelessWidget {
   const _RootView();
 
@@ -96,7 +92,6 @@ class _RootView extends StatelessWidget {
               }
             },
           ),
-          // 全局顶部液态玻璃 Toast（dropletSpring 弹入）
           Positioned(
             top: MediaQuery.paddingOf(context).top + 10,
             left: 24,
@@ -152,6 +147,11 @@ class _RootView extends StatelessWidget {
           key: ValueKey('feed'),
           child: WatchScreen(isMain: true),
         );
+      case AppRouteType.live:
+        return const _PrismCardPage(
+          key: ValueKey('live'),
+          child: LiveRoomScreen(),
+        );
       case AppRouteType.watch:
         return _PrismCardPage(
           key: ValueKey('watch_${route.postIndex ?? 0}'),
@@ -186,7 +186,6 @@ class _RootView extends StatelessWidget {
   }
 }
 
-/// 将 prism_ui 的 CardPageRoute（含 DragBackRouteMixin 全屏跟手侧滑返回）封装为 Declarative Page
 class _PrismCardPage extends Page<void> {
   const _PrismCardPage({super.key, required this.child});
 

@@ -97,6 +97,13 @@ class _PokeDetectorState extends State<PokeDetector> {
     _starts[e.pointer] = (pos: e.localPosition, time: _now());
   }
 
+  void _onMove(PointerMoveEvent e) {
+    final s = _starts[e.pointer];
+    if (s != null && (e.localPosition - s.pos).distance > 16) {
+      _singleTapTimer?.cancel();
+    }
+  }
+
   void _onUp(PointerUpEvent e) {
     final s = _starts.remove(e.pointer);
     if (s == null) return;
@@ -153,6 +160,7 @@ class _PokeDetectorState extends State<PokeDetector> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: _onDown,
+      onPointerMove: _onMove,
       onPointerUp: _onUp,
       onPointerCancel: _onCancel,
       child: widget.child,

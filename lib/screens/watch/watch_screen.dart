@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../app/models.dart';
@@ -11,6 +12,8 @@ import '../../shared/poke_gesture.dart';
 import '../../shared/stream_tabs.dart';
 import '../../theme/palette.dart';
 import 'corner_buttons.dart';
+import 'danmaku_bar.dart';
+import 'gallery_view.dart';
 import 'glass_bar.dart';
 import 'post_panel.dart';
 import 'speed_hold.dart';
@@ -48,10 +51,17 @@ class _WatchScreenState extends State<WatchScreen> {
   double _rate = 1.0;
   bool _locksSpeed = false;
   final Set<String> _likedIds = {};
+  bool _danmakuOn = true;
+  int _danmakuLanes = 4;
+  DanmakuColorMode _danmakuColorMode = DanmakuColorMode.solid;
 
   bool _showStreamFlash = false;
   Timer? _flashTimer;
   Timer? _clockTimer;
+  final Map<int, Offset> _activePointers = {};
+  double? _pinchStartDist;
+  bool _pinchTriggered = false;
+  bool _showsPanel = false;
 
   @override
   void initState() {
@@ -89,6 +99,7 @@ class _WatchScreenState extends State<WatchScreen> {
     final router = RouterScope.of(context);
     const values = StreamKind.values;
     final nextIdx = (router.stream.index + delta) % values.length;
+    HapticFeedback.selectionClick();
     router.setStream(values[nextIdx < 0 ? values.length - 1 : nextIdx]);
     _flashStream();
   }
@@ -104,21 +115,23 @@ class _WatchScreenState extends State<WatchScreen> {
       data: AweTheme.dark(),
       child: Surface(
         color: AweColors.pageDark,
-        child: SpeedHoldDetector(
-          enabled: !post.isLive && !post.isGallery,
-          onSpeedChanged: (boost, locks, lockedRate) {
-            setState(() {
-              _boost = boost;
-              _locksSpeed = locks;
-              if (lockedRate != null) _rate = lockedRate;
-            });
-          },
+        child: AweGlassHost(
           child: Stack(
             children: [
-              // 1) 视频画布 + 非阻塞狂戳点赞 + 单次离屏纹理捕获
+              // 1) 视频画布 + 非阻塞狂戳点赞 + 长按倍速（不干扰 CornerButtons/GlassBar/DanmakuSwitch 手势）
               Positioned.fill(
-                child: AweGlassHost(
-                  child: RepaintBoundary(
+                child: RepaintBoundary(
+                  child: SpeedHoldDetector(
+                    enabled: !post.isLive && !post.isGallery,
+                    onSpeedChanged: (boost, locks, lockedRate) {
+                      setState(() {
+                        _boost = boost;
+                        _locksSpeed = locks;
+                        // 对齐 SpeedHold.swift:37 暂停着长按直接倍速播放起来
+                        if (boost != null && !_playing) _playing = true;
+                        if (lockedRate != null) _rate = lockedRate;
+                      });
+                    },
                     child: PokeDetector(
                       controller: _hearts,
                       onSingleTap: () => setState(() => _playing = !_playing),
@@ -127,17 +140,76 @@ class _WatchScreenState extends State<WatchScreen> {
                           setState(() => _likedIds.add(post.id));
                         }
                       },
-                      child: GestureDetector(
+                      child: Listener(
                         behavior: HitTestBehavior.translucent,
-                        onHorizontalDragEnd: (d) {
-                          final v = d.primaryVelocity ?? 0;
-                          if (v < -300) _switchStream(1);
-                          if (v > 300) _switchStream(-1);
+                        onPointerDown: (e) {
+                          final wasMulti = _activePointers.length >= 2;
+                          _activePointers[e.pointer] = e.position;
+                          final isMulti = _activePointers.length >= 2;
+                          if (isMulti && !wasMulti) {
+                            final pts = _activePointers.values.take(2).toList();
+                            _pinchStartDist = (pts[0] - pts[1]).distance;
+                            _pinchTriggered = false;
+                            setState(() {});
+                          }
                         },
-                        child: PageView.builder(
-                          controller: _pageController,
-                          scrollDirection: Axis.vertical,
-                          itemCount: demoPosts.length,
+                        onPointerMove: (e) {
+                          if (!_activePointers.containsKey(e.pointer)) return;
+                          _activePointers[e.pointer] = e.position;
+                          if (_activePointers.length >= 2 &&
+                              _pinchStartDist != null &&
+                              _pinchStartDist! > 16 &&
+                              !_pinchTriggered &&
+                              !_clean &&
+                              !post.isLive) {
+                            final pts = _activePointers.values.take(2).toList();
+                            final dist = (pts[0] - pts[1]).distance;
+                            if (dist / _pinchStartDist! >= 1.18) {
+                              _pinchTriggered = true;
+                              HapticFeedback.mediumImpact();
+                              setState(() => _clean = true);
+                            }
+                          }
+                        },
+                        onPointerUp: (e) {
+                          final wasMulti = _activePointers.length >= 2;
+                          _activePointers.remove(e.pointer);
+                          if (_activePointers.length < 2) {
+                            _pinchStartDist = null;
+                            _pinchTriggered = false;
+                            if (wasMulti) setState(() {});
+                          }
+                        },
+                        onPointerCancel: (e) {
+                          final wasMulti = _activePointers.length >= 2;
+                          _activePointers.remove(e.pointer);
+                          if (_activePointers.length < 2) {
+                            _pinchStartDist = null;
+                            _pinchTriggered = false;
+                            if (wasMulti) setState(() {});
+                          }
+                        },
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          // 图集页禁用横滑切流，避免与 GalleryView 横滑翻图冲突
+                          onHorizontalDragEnd: post.isGallery || _activePointers.length >= 2
+                              ? null
+                              : (d) {
+                                  final v = d.primaryVelocity ?? 0;
+                                  if (v < -300) _switchStream(1);
+                                  if (v > 300) _switchStream(-1);
+                                },
+                          child: PageView.builder(
+                            controller: _pageController,
+                            scrollDirection: Axis.vertical,
+                            // 对齐 WatchScreen.swift:273：清屏 / 长按倍速 / 双指捏合时锁定上下翻页
+                            physics: (_clean ||
+                                    _showsPanel ||
+                                    _boost != null ||
+                                    _activePointers.length >= 2)
+                                ? const NeverScrollableScrollPhysics()
+                                : null,
+                            itemCount: demoPosts.length,
                           onPageChanged: (idx) {
                             setState(() {
                               _currentIndex = idx;
@@ -154,6 +226,7 @@ class _WatchScreenState extends State<WatchScreen> {
                             );
                           },
                         ),
+                      ),
                       ),
                     ),
                   ),
@@ -182,7 +255,7 @@ class _WatchScreenState extends State<WatchScreen> {
                 right: 14,
                 bottom: bottomPad + 80,
                 child: CornerButtons(
-                  visible: !_clean,
+                  visible: !_clean && !_showsPanel,
                   badge: 2,
                   secondaryGlyph:
                       widget.isMain ? AweGlyphs.message : AweGlyphs.back,
@@ -194,30 +267,98 @@ class _WatchScreenState extends State<WatchScreen> {
                       Navigator.of(context).maybePop();
                     }
                   },
+                  // 对齐 WatchTools.swift:21-54
                   tools: [
+                    if (widget.isMain) ...[
+                      ToolStripItem(
+                        title: '刷新',
+                        glyph: AweGlyphs.refresh,
+                        onTap: () => router.showNotice('已刷新当前频道（待接入 AweCore）'),
+                      ),
+                      ToolStripItem(
+                        title: '首页',
+                        glyph: AweGlyphs.grid,
+                        onTap: () => Navigator.of(context).maybePop(),
+                      ),
+                      ToolStripItem(
+                        title: '我',
+                        glyph: AweGlyphs.person,
+                        onTap: () => router.open(AppRoute.me),
+                      ),
+                    ],
                     ToolStripItem(
                       title: '搜索',
                       glyph: AweGlyphs.search,
                       onTap: () => router.open(AppRoute.search),
                     ),
-                    ToolStripItem(
-                      title: '收藏',
-                      glyph: AweGlyphs.bookmark,
-                      onTap: () => router.showNotice('已收藏（待接入 AweCore）'),
-                    ),
-                    ToolStripItem(
-                      title: '分享',
-                      glyph: AweGlyphs.share,
-                      onTap: () => router.showNotice('分享面板（待接入 ShareSheet）'),
-                    ),
-                    ToolStripItem(
-                      title: '清屏',
-                      glyph: AweGlyphs.clean,
-                      onTap: () => setState(() => _clean = true),
-                    ),
+                    if (post.isGallery) ...[
+                      ToolStripItem(
+                        title: '保存',
+                        glyph: AweGlyphs.download,
+                        onTap: () => router.showNotice('正在保存到相册（待接入 PhotoSaver）'),
+                      ),
+                      ToolStripItem(
+                        title: '不感兴趣',
+                        glyph: AweGlyphs.thumbsDown,
+                        onTap: () => router.showNotice('将减少推荐此类内容'),
+                      ),
+                      ToolStripItem(
+                        title: '设置',
+                        glyph: AweGlyphs.settings,
+                        onTap: () => router.open(AppRoute.settings),
+                      ),
+                    ] else ...[
+                      ToolStripItem(
+                        title: '听抖音',
+                        glyph: AweGlyphs.headphones,
+                        onTap: () => router.showNotice('听抖音后台播放（待接入 ListenScreen）'),
+                      ),
+                      ToolStripItem(
+                        title: _rate == 1.0
+                            ? '倍速'
+                            : '倍速 ${SpeedLabel.format(_rate)}',
+                        glyph: AweGlyphs.speed,
+                        onTap: () {
+                          final next = _rate >= 2.0 ? 1.0 : _rate + 0.5;
+                          setState(() => _rate = next);
+                          router.showNotice('播放倍速：${SpeedLabel.format(next)}');
+                        },
+                      ),
+                      ToolStripItem(
+                        title: '清晰度',
+                        glyph: AweGlyphs.sparklesTv,
+                        onTap: () => router.showNotice('清晰度切换（待接入 AweCore）'),
+                      ),
+                      ToolStripItem(
+                        title: '清屏',
+                        glyph: AweGlyphs.clean,
+                        onTap: () => setState(() => _clean = true),
+                      ),
+                      ToolStripItem(
+                        title: '更多',
+                        glyph: AweGlyphs.more,
+                        onTap: () => router.open(AppRoute.settings),
+                      ),
+                    ],
                   ],
                 ),
               ),
+
+              // 3.5) 左下角淡淡的「弹」字开关（点击展开玻璃设置面板）
+              if (!_clean && !_showsPanel && !post.isLive && !post.isGallery)
+                Positioned(
+                  left: 14,
+                  bottom: bottomPad + 76,
+                  child: DanmakuSwitch(
+                    isOn: _danmakuOn,
+                    lanes: _danmakuLanes,
+                    colorMode: _danmakuColorMode,
+                    onToggle: (v) => setState(() => _danmakuOn = v),
+                    onLanesChanged: (v) => setState(() => _danmakuLanes = v),
+                    onColorModeChanged: (v) =>
+                        setState(() => _danmakuColorMode = v),
+                  ),
+                ),
 
               // 4) 底部唯一一条液态玻璃控制条（GlassBar）
               Positioned(
@@ -225,32 +366,49 @@ class _WatchScreenState extends State<WatchScreen> {
                 right: 14,
                 bottom: bottomPad + 14,
                 child: Center(
-                  child: GlassBar(
-                    post: post,
-                    progress: _progress,
-                    playing: _playing,
-                    liked: _likedIds.contains(post.id),
-                    clean: _clean,
-                    boost: _boost,
-                    rate: _rate,
-                    locksSpeed: _locksSpeed,
-                    onTogglePlay: () => setState(() => _playing = !_playing),
-                    onToggleLike: () {
-                      setState(() {
-                        if (_likedIds.contains(post.id)) {
-                          _likedIds.remove(post.id);
-                        } else {
-                          _likedIds.add(post.id);
-                        }
-                      });
-                    },
-                    onScrub: (v) => setState(() => _progress = v),
-                    onOpenPanel: () => showPostPanelSheet(context, post),
-                    onExitClean: () => setState(() => _clean = false),
-                    onResetRate: () => setState(() => _rate = 1.0),
-                    onAuthorTap: () =>
-                        router.open(AppRoute.authorPage(post.author)),
+                  child: AweGlassFade(
+                    visible: !_showsPanel,
+                    duration: const Duration(milliseconds: 180),
+                    child: GlassBar(
+                      post: post,
+                      progress: _progress,
+                      playing: _playing,
+                      liked: _likedIds.contains(post.id),
+                      clean: _clean,
+                      boost: _boost,
+                      rate: _rate,
+                      locksSpeed: _locksSpeed,
+                      onTogglePlay: () => setState(() => _playing = !_playing),
+                      onToggleLike: () {
+                        setState(() {
+                          if (_likedIds.contains(post.id)) {
+                            _likedIds.remove(post.id);
+                          } else {
+                            _likedIds.add(post.id);
+                          }
+                        });
+                      },
+                      onScrub: (v) => setState(() => _progress = v),
+                      onOpenPanel: () {
+                        HapticFeedback.lightImpact();
+                        setState(() => _showsPanel = true);
+                      },
+                      onExitClean: () => setState(() => _clean = false),
+                      onResetRate: () => setState(() => _rate = 1.0),
+                      onAuthorTap: () =>
+                          router.open(AppRoute.authorPage(post.author)),
+                    ),
                   ),
+                ),
+              ),
+
+              // 5) 评论区：直接从底部 GlassBar 原地长出的液态玻璃面板（共享同一个 AweGlassHost）
+              Positioned.fill(
+                child: PostPanelOverlay(
+                  visible: _showsPanel,
+                  post: post,
+                  bottomPad: bottomPad,
+                  onClose: () => setState(() => _showsPanel = false),
                 ),
               ),
             ],
@@ -274,6 +432,41 @@ class _VideoCanvas extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (post.isGallery) {
+      final base = post.gradient;
+      final slides = <List<Color>>[
+        base,
+        base.reversed.toList(),
+        [base.first, AweColors.brand.withValues(alpha: 0.55), base.last],
+        [base.last, base.first],
+      ];
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          GalleryView(slides: slides),
+          if (!clean)
+            Positioned(
+              left: 18,
+              right: 84,
+              bottom: 108,
+              child: Text(
+                post.words,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.92),
+                  fontSize: 15,
+                  height: 1.4,
+                  shadows: const [
+                    Shadow(color: Color(0x88000000), blurRadius: 10),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -325,7 +518,7 @@ class _VideoCanvas extends StatelessWidget {
             Positioned(
               left: 18,
               right: 84,
-              bottom: 96,
+              bottom: post.isGallery ? 104 : 114,
               child: Text(
                 post.words,
                 maxLines: 3,

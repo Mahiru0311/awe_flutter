@@ -15,19 +15,18 @@
 - **悬浮底部导航预览**：设置页开关可开启 FlClash 原版 `NavigationDock`（带拖拽放大透镜与果冻形变）。
 
 ## 本地构建步骤（仅 `arm64-v8a`）
-仓库已包含完整的 `android/` 工程（applicationId `com.mahiru.awe`），`prism_ui` 直接使用 pub.dev 发布版 `^0.2.0`，无需再克隆到 `plugins/`。
-
 ```bash
-# 需要 Flutter >= 3.47.0（stable 即可）、Dart >= 3.10.0、JDK 17
+# 1. 解压后进入目录，创建/补齐 android 平台目录（Flutter >= 3.47.0, Dart >= 3.10.0）
+flutter create --platforms=android .
+
+# 2. 挂载或复制 prism_ui 到 plugins/prism_ui
+git clone https://github.com/chen08209/prism_ui.git plugins/prism_ui
+# 或把已下载的 prism_ui-main 解压到 plugins/prism_ui
+
+# 3. 获取依赖并只构建 arm64-v8a Release APK
 flutter pub get
-flutter analyze
 flutter build apk --release --split-per-abi --target-platform android-arm64
-# 产物：build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 ```
-
-推送到 `main` 或手动触发 GitHub Actions 工作流 **Build ARM64 APK** 也会构建，并把 arm64 APK 作为 artifact 上传。
-
-> 注意：仓库未包含正式签名 keystore，release 包默认使用 debug 签名，可直接安装，但不能用于应用商店上架或覆盖正式签名版本。
 
 ## 许可说明
 本项目沿用 Awe、FlClash 与 `prism_ui` 的 **GPL-3.0** 协议。

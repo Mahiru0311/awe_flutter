@@ -52,11 +52,11 @@ class _WallScreenState extends State<WallScreen> {
 
     return Surface(
       color: AweColors.page(context),
-      child: Stack(
-        children: [
-          // 单次离屏纹理捕获 + RepaintBoundary 隔离重绘
-          Positioned.fill(
-            child: AweGlassHost(
+      child: AweGlassHost(
+        child: Stack(
+          children: [
+            // RepaintBoundary 隔离重绘
+            Positioned.fill(
               child: RepaintBoundary(
                 child: RefreshScrollView(
                   controller: _scroll,
@@ -80,6 +80,7 @@ class _WallScreenState extends State<WallScreen> {
                         Padding(
                           padding: const EdgeInsets.fromLTRB(4, 2, 4, 12),
                           child: StreamTabs(
+                            onLiveTap: () => router.open(AppRoute.live),
                             onCityTap: () =>
                                 router.showNotice('切换城市（待接入 Regions.json）'),
                           ),
@@ -94,7 +95,6 @@ class _WallScreenState extends State<WallScreen> {
                 ),
               ),
             ),
-          ),
 
           // 顶部悬浮液态玻璃操作栏：100% 原厂 FlClash LiquidGlassStyle.pill + GooSurface
           Positioned(
@@ -133,13 +133,16 @@ class _WallScreenState extends State<WallScreen> {
                     ),
                   ),
                   const Spacer(),
+                  // 对齐 WallScreen.swift:43-48：搜索图标无液态玻璃底（sharedBackgroundVisibility(.hidden)）
+                  _IconPill(
+                    glyph: AweGlyphs.search,
+                    onTap: () => router.open(AppRoute.search),
+                  ),
+                  const SizedBox(width: 6),
+                  // 对齐 WallScreen.swift:49-52：仅「消息」与「我」编组进右上角液态玻璃胶囊
                   AweGooPillRow(
                     spacing: 8,
                     children: [
-                      _IconPill(
-                        glyph: AweGlyphs.search,
-                        onTap: () => router.open(AppRoute.search),
-                      ),
                       _IconPill(
                         glyph: AweGlyphs.message,
                         badge: true,
@@ -164,33 +167,84 @@ class _WallScreenState extends State<WallScreen> {
             child: Center(
               child: AweGlassFade(
                 visible: router.showResumePill && !router.useFloatingDock,
-                child: AweGlassPill(
-                  height: 48,
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  pullPastEdges: true,
-                  maxGrowth: 14,
-                  onTap: () =>
-                      router.open(AppRoute.watch(router.lastWatchedIndex)),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const GlyphIcon(
-                        AweGlyphs.play,
-                        size: 16,
-                        fill: 1,
-                        color: AweColors.brand,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '继续观看 · ${demoPosts[router.lastWatchedIndex % demoPosts.length].author.name}',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
+                child: Builder(
+                  builder: (context) {
+                    final post =
+                        demoPosts[router.lastWatchedIndex % demoPosts.length];
+                    return ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 240),
+                      child: AweGlassPill(
+                        height: 48,
+                        padding: const EdgeInsets.fromLTRB(7, 0, 10, 0),
+                        pullPastEdges: true,
+                        maxGrowth: 12,
+                        onTap: () =>
+                            router.open(AppRoute.watch(router.lastWatchedIndex)),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            // 对齐 WallScreen.swift:77：34×34 圆角封面缩略图
+                            Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: post.gradient,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '回到刚才的视频',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.15,
+                                      color: scheme.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    post.author.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      height: 1.15,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(
+                              width: 26,
+                              child: Center(
+                                child: GlyphIcon(
+                                  post.isGallery
+                                      ? AweGlyphs.photos
+                                      : AweGlyphs.play,
+                                  size: 13,
+                                  fill: post.isGallery ? 0 : 1,
+                                  color: scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -219,6 +273,7 @@ class _WallScreenState extends State<WallScreen> {
               ),
             ),
         ],
+      ),
       ),
     );
   }
