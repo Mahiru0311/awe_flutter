@@ -131,13 +131,17 @@ class _WallCard extends StatelessWidget {
                               borderRadius: const BorderRadius.vertical(
                                 top: Radius.circular(14),
                               ),
-                              child: Image.network(
-                                post.coverUrl!,
-                                cacheWidth: 540,
-                                fit: BoxFit.cover,
+                              child: ColoredBox(
+                                color: const Color(0xFF0F1016),
+                                child: Image.network(
+                                  post.coverUrl!,
+                                  cacheWidth: 540,
+                                  // Awe 1.1.1：直播卡片按比例留边，不再放大裁切
+                                  fit: post.isLive ? BoxFit.contain : BoxFit.cover,
                                 headers: AppFeed.mediaHeaders,
-                                errorBuilder: (_, __, ___) =>
-                                    const SizedBox.shrink(),
+                                  errorBuilder: (_, __, ___) =>
+                                      const SizedBox.shrink(),
+                                ),
                               ),
                             ),
                           Positioned(

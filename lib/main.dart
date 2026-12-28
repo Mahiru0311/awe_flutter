@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'app/router.dart';
+import 'app/ui_localizations.dart';
 import 'screens/watch/watch_screen.dart';
 import 'shared/glass_surface.dart';
 import 'theme/palette.dart';
@@ -40,6 +41,8 @@ class _AweAppState extends State<AweApp> {
           child: PrismApp(
             navigatorKey: _router.navigatorKey,
             title: 'Awe',
+            localizationsDelegates: const [AweUiLocalizations.delegate],
+            supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
             debugShowCheckedModeBanner: false,
             themeMode: _router.appearance.themeMode,
             theme: AweTheme.light(),

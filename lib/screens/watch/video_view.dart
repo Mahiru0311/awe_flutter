@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:video_player/video_player.dart';
 import '../../app/models.dart';
@@ -19,6 +20,7 @@ class AweVideoView extends StatefulWidget {
     this.seekVersion = 0,
     this.seekTarget,
     this.onProgress,
+    this.onEnded,
   });
 
   final Post post;
@@ -29,6 +31,7 @@ class AweVideoView extends StatefulWidget {
   final int seekVersion;
   final double? seekTarget;
   final void Function(double progress, int durationSeconds)? onProgress;
+  final VoidCallback? onEnded;
 
   @override
   State<AweVideoView> createState() => _AweVideoViewState();
@@ -38,6 +41,10 @@ class _AweVideoViewState extends State<AweVideoView> {
   VideoPlayerController? _controller;
   bool _initialized = false;
   bool _failed = false;
+  double _lastReportedProgress = -1;
+  int _lastReportedMs = -1000;
+  bool _endedFired = false;
+  bool _landscapeFull = false;
 
   @override
   void initState() {
@@ -78,10 +85,24 @@ class _AweVideoViewState extends State<AweVideoView> {
     final totalMs = ctrl.value.duration.inMilliseconds;
     if (totalMs <= 0) return;
     final posMs = ctrl.value.position.inMilliseconds;
-    widget.onProgress?.call(
-      (posMs / totalMs).clamp(0.0, 1.0),
-      (totalMs / 1000).round().clamp(1, 36000),
-    );
+    final p = (posMs / totalMs).clamp(0.0, 1.0);
+    // 节流：至少间隔 180ms 或进度变化 >= 0.8% 才回调，避免 ExoPlayer 高频 tick 拖垮 UI 线程
+    if ((posMs - _lastReportedMs).abs() >= 180 ||
+        (p - _lastReportedProgress).abs() >= 0.008 ||
+        posMs >= totalMs - 200) {
+      _lastReportedMs = posMs;
+      _lastReportedProgress = p;
+      widget.onProgress?.call(
+        p,
+        (totalMs / 1000).round().clamp(1, 36000),
+      );
+    }
+    if (posMs >= totalMs - 200 && !_endedFired) {
+      _endedFired = true;
+      widget.onEnded?.call();
+    } else if (posMs < totalMs ~/ 2) {
+      _endedFired = false;
+    }
   }
 
   @override
@@ -126,6 +147,23 @@ class _AweVideoViewState extends State<AweVideoView> {
     }
   }
 
+  Future<void> _toggleLandscape() async {
+    final next = !_landscapeFull;
+    setState(() => _landscapeFull = next);
+    if (next) {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+  }
+
   void _disposeController() {
     final ctrl = _controller;
     _controller = null;
@@ -137,6 +175,10 @@ class _AweVideoViewState extends State<AweVideoView> {
 
   @override
   void dispose() {
+    if (_landscapeFull) {
+      SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
     _disposeController();
     super.dispose();
   }
@@ -177,18 +219,60 @@ class _AweVideoViewState extends State<AweVideoView> {
               ),
             ),
           if (_initialized && ctrl != null && !_failed)
-            AnimatedOpacity(
-              opacity: 1.0,
-              duration: const Duration(milliseconds: 180),
-              child: FittedBox(
-                fit: BoxFit.cover,
-                child: SizedBox(
-                  width: ctrl.value.size.width > 0 ? ctrl.value.size.width : 9,
-                  height:
-                      ctrl.value.size.height > 0 ? ctrl.value.size.height : 16,
-                  child: VideoPlayer(ctrl),
-                ),
-              ),
+            Builder(
+              builder: (_) {
+                final vw = ctrl.value.size.width > 0 ? ctrl.value.size.width : 9.0;
+                final vh = ctrl.value.size.height > 0 ? ctrl.value.size.height : 16.0;
+                final isLandscape = vw > vh * 1.05;
+                // Awe 1.1.1：横屏视频居中留边不再裁切；竖屏略微上移避免贴正中/遮底部条
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Align(
+                      alignment: isLandscape ? Alignment.center : const Alignment(0, -0.05),
+                      child: FittedBox(
+                        fit: isLandscape ? BoxFit.contain : BoxFit.cover,
+                        alignment: Alignment.center,
+                        child: SizedBox(
+                          width: vw,
+                          height: vh,
+                          child: VideoPlayer(ctrl),
+                        ),
+                      ),
+                    ),
+                    if (isLandscape && widget.isActive)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 138,
+                        child: Center(
+                          child: GestureDetector(
+                            onTap: _toggleLandscape,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: const Color(0x99161823),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: const Color(0x33FFFFFF),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                _landscapeFull ? '退出横屏全屏' : '全屏观看',
+                                style: const TextStyle(
+                                  color: Color(0xFFFFFFFF),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
         ],
       ),

@@ -165,6 +165,55 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 16),
+                  _SectionLabel('播放与推荐（Awe 1.1.1）'),
+                  const SizedBox(height: 8),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '自动连播',
+                                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                                    ),
+                                    SizedBox(height: 2),
+                                    Text(
+                                      '一条视频播放完毕后自动切到下一条',
+                                      style: TextStyle(fontSize: 12, color: Color(0x998E8E93)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch(
+                                value: router.autoPlayNext,
+                                onChanged: router.setAutoPlayNext,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          SegmentedControl<FeedSource>(
+                            segments: const [
+                              (FeedSource.app, 'App 竖屏流'),
+                              (FeedSource.web, 'Web 推荐流'),
+                            ],
+                            value: router.feedSource,
+                            onChanged: router.setFeedSource,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 24),
                   _SectionLabel('关于'),
                   const SizedBox(height: 8),

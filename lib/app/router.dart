@@ -16,6 +16,8 @@ import '../screens/wall/wall_screen.dart';
 import '../screens/watch/watch_screen.dart';
 import '../theme/palette.dart';
 
+enum FeedSource { app, web }
+
 enum AppRouteType {
   feed,
   wall,
@@ -94,6 +96,8 @@ class AppRouter extends ChangeNotifier {
   LiquidGlassQuality? glassQuality = LiquidGlassQuality.standard;
   bool useFloatingDock = false;
   bool showResumePill = true;
+  bool autoPlayNext = false;
+  FeedSource feedSource = FeedSource.app;
   int lastWatchedIndex = 0;
 
   List<Post> posts = demoPosts;
@@ -140,7 +144,7 @@ class AppRouter extends ChangeNotifier {
     notifyListeners();
     try {
       List<Post> fetched = const [];
-      if (bridge.isLoggedIn && bridge.isReady) {
+      if (feedSource == FeedSource.web && bridge.isReady) {
         try {
           fetched = await bridge.fetchRecommendedFeed();
         } catch (_) {
@@ -181,7 +185,7 @@ class AppRouter extends ChangeNotifier {
     loadingMore = true;
     try {
       List<Post> fetched = const [];
-      if (bridge.isLoggedIn && bridge.isReady) {
+      if (feedSource == FeedSource.web && bridge.isReady) {
         try {
           fetched = await bridge.fetchRecommendedFeed();
         } catch (_) {
@@ -407,6 +411,18 @@ class AppRouter extends ChangeNotifier {
   void setResumeIndex(int index) {
     lastWatchedIndex = index;
     showResumePill = true;
+    notifyListeners();
+  }
+
+  void setFeedSource(FeedSource next) {
+    if (feedSource == next) return;
+    feedSource = next;
+    notifyListeners();
+    loadRealFeed(notifyOnSuccess: true);
+  }
+
+  void setAutoPlayNext(bool value) {
+    autoPlayNext = value;
     notifyListeners();
   }
 

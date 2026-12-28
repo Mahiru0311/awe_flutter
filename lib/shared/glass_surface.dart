@@ -12,32 +12,10 @@ abstract final class AweMotion {
   static const Duration glassGlowIn = Duration(milliseconds: 120);
   static const Duration glassGlowOut = Duration(milliseconds: 360);
 
-  /// 来自 navigation_dock.dart: _pressSpring (弹性按压)
-  static final SpringDescription press = SpringDescription.withDampingRatio(
-    mass: 1,
-    stiffness: 311,
-    ratio: 0.593,
-  );
-
-  /// 来自 navigation_dock.dart: _trackSpring (跟手拖拽)
-  static final SpringDescription track = SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 120),
-  );
-
-  /// 来自 navigation_dock.dart: _liftSpring (抬起放大)
-  static final SpringDescription lift = SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 250),
-  );
-
   /// 来自 navigation_dock.dart: _travelSpring (胶囊位移)
   static final SpringDescription travel = SpringDescription.withDurationAndBounce(
     duration: const Duration(milliseconds: 400),
     bounce: 0.15,
-  );
-
-  /// 来自 page_transition.dart: _pushSpring (路由推入)
-  static final SpringDescription push = SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 300),
   );
 
   /// 图集翻页跳转（gallery_view animateToPage）
@@ -45,9 +23,6 @@ abstract final class AweMotion {
     duration: const Duration(milliseconds: 220),
     bounce: 0.1,
   );
-
-  static const Duration tabDuration = fadeTabDuration; // 220ms
-  static const Curve tabCurve = fadeTabCurve;
 
   static Curve springCurve(SpringDescription spring, {double seconds = 0.42}) =>
       SpringCurve(spring, seconds: seconds);
@@ -353,51 +328,6 @@ class AweGlassBanner extends StatelessWidget {
       child: Padding(
         padding: padding ?? const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         child: child,
-      ),
-    );
-  }
-}
-
-/// 1:1 封装 prism_ui 的 GooSurface（仅用于紧邻且需要按压黏连融合的胶囊按钮组）
-class AweGooPillRow extends StatelessWidget {
-  const AweGooPillRow({
-    super.key,
-    required this.children,
-    this.spacing = 8,
-    this.color,
-    this.useGlass = true,
-  });
-
-  final List<Widget> children;
-  final double spacing;
-  final Color? color;
-  final bool useGlass;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = ColorScheme.of(context);
-    final glassOn = useGlass && LiquidGlassScope.of(context);
-    return GooSurface(
-      glass: glassOn ? LiquidGlassStyle.pill(scheme) : null,
-      color: color ??
-          (scheme.brightness == Brightness.dark
-              ? const Color(0x99252836)
-              : const Color(0x80FFFFFF)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (int i = 0; i < children.length; i++) ...[
-            if (i > 0) SizedBox(width: spacing),
-            // 对齐 prism_ui/lib/button.dart:98 与 goo.dart:86：
-            // ElasticPress 必须包裹在 GooPane 外层，GooPane 才能 followPresses 让整块液态玻璃跟着拉伸融合
-            ElasticPress(
-              maxGrowth: 10,
-              child: GooPane(
-                child: children[i],
-              ),
-            ),
-          ],
-        ],
       ),
     );
   }

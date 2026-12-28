@@ -84,33 +84,6 @@ class _AweSymbolReplaceState extends State<AweSymbolReplace>
   }
 }
 
-/// 直接复用 prism_ui/lib/icons/animated_glyph.dart 的 AnimatedGlyph（350ms 填充过渡 + sin(π·t)*0.1 弹出缩放）
-class AweAnimatedGlyph extends StatelessWidget {
-  const AweAnimatedGlyph({
-    super.key,
-    required this.glyph,
-    required this.filled,
-    this.size = 22,
-    this.color,
-  });
-
-  final Glyph glyph;
-  final bool filled;
-  final double size;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    return IconTheme(
-      data: IconThemeData(
-        size: size,
-        color: color ?? ColorScheme.of(context).onSurface,
-      ),
-      child: AnimatedGlyph(glyph: glyph, filled: filled),
-    );
-  }
-}
-
 /// 1:1 对应 Awe 的 .contentTransition(.numericText())
 /// 用于倍速值、点赞数、页码、主页数据等数字滚动过渡
 class AweNumericText extends StatelessWidget {

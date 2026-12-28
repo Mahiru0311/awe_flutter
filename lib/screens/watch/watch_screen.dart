@@ -48,7 +48,8 @@ class _WatchScreenState extends State<WatchScreen> {
   bool _playing = true;
   bool _muted = false;
   bool _clean = false;
-  double _progress = 0.28;
+  final ValueNotifier<({double progress, int duration})> _progressState =
+      ValueNotifier((progress: 0.28, duration: 0));
   double? _boost;
   double _rate = 1.0;
   bool _locksSpeed = false;
@@ -57,6 +58,7 @@ class _WatchScreenState extends State<WatchScreen> {
   DanmakuColorMode _danmakuColorMode = DanmakuColorMode.solid;
 
   bool _showStreamFlash = false;
+  bool _showGestureGuide = true;
   Timer? _flashTimer;
   Timer? _clockTimer;
   final Map<int, Offset> _activePointers = {};
@@ -68,7 +70,6 @@ class _WatchScreenState extends State<WatchScreen> {
   int? _galleryJumpIndex;
   int _seekVersion = 0;
   double? _seekTarget;
-  int _realDurationSeconds = 0;
 
   @override
   void initState() {
@@ -90,10 +91,18 @@ class _WatchScreenState extends State<WatchScreen> {
       if (post.isLive || post.isGallery || post.durationSeconds <= 0) return;
       if (post.videoUrl != null && post.videoUrl!.isNotEmpty) return;
       final effective = _boost ?? _rate;
-      setState(() {
-        _progress += (0.25 * effective) / post.durationSeconds;
-        if (_progress >= 1.0) _progress = 0.0;
-      });
+      var next = _progressState.value.progress + (0.25 * effective) / post.durationSeconds;
+      if (next >= 1.0) {
+        next = 0.0;
+        final router = RouterScope.of(context);
+        if (router.autoPlayNext && _currentIndex + 1 < posts.length) {
+          _pageController.nextPage(
+            duration: const Duration(milliseconds: 320),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      }
+      _progressState.value = (progress: next, duration: _progressState.value.duration);
     });
   }
 
@@ -102,6 +111,7 @@ class _WatchScreenState extends State<WatchScreen> {
     _clockTimer?.cancel();
     _flashTimer?.cancel();
     _hearts.dispose();
+    _progressState.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -193,14 +203,19 @@ class _WatchScreenState extends State<WatchScreen> {
                               _pinchStartDist != null &&
                               _pinchStartDist! > 16 &&
                               !_pinchTriggered &&
-                              !_clean &&
                               !post.isLive) {
                             final pts = _activePointers.values.take(2).toList();
                             final dist = (pts[0] - pts[1]).distance;
-                            if (dist / _pinchStartDist! >= 1.18) {
+                            final ratio = dist / _pinchStartDist!;
+                            if (!_clean && ratio >= 1.18) {
                               _pinchTriggered = true;
                               HapticFeedback.mediumImpact();
                               setState(() => _clean = true);
+                            } else if (_clean && ratio <= 0.84) {
+                              // 对齐 Awe 1.1.1：清屏时双指捏合可退出
+                              _pinchTriggered = true;
+                              HapticFeedback.mediumImpact();
+                              setState(() => _clean = false);
                             }
                           }
                         },
@@ -248,8 +263,7 @@ class _WatchScreenState extends State<WatchScreen> {
                               _currentIndex = idx;
                               _galleryIndex = 0;
                               _galleryJumpIndex = null;
-                              _progress = 0.0;
-                              _realDurationSeconds = 0;
+                              _progressState.value = (progress: 0.0, duration: 0);
                               _playing = true;
                             });
                             router.setResumeIndex(idx);
@@ -281,10 +295,16 @@ class _WatchScreenState extends State<WatchScreen> {
                               clean: _clean,
                               onProgress: (p, dur) {
                                 if (!mounted || idx != _currentIndex) return;
-                                setState(() {
-                                  _progress = p;
-                                  _realDurationSeconds = dur;
-                                });
+                                _progressState.value = (progress: p, duration: dur);
+                              },
+                              onEnded: () {
+                                if (!mounted || idx != _currentIndex) return;
+                                if (router.autoPlayNext && _currentIndex + 1 < posts.length) {
+                                  _pageController.nextPage(
+                                    duration: const Duration(milliseconds: 320),
+                                    curve: Curves.easeOutCubic,
+                                  );
+                                }
                               },
                               onGalleryPageChanged: (i) {
                                 if (idx == _currentIndex) {
@@ -498,45 +518,115 @@ class _WatchScreenState extends State<WatchScreen> {
                           ),
                         ),
                       Center(
-                        child: GlassBar(
-                          post: post,
-                          progress: _progress,
-                          galleryIndex: _galleryIndex,
-                          galleryCount: galleryCount,
-                          onGalleryFlip: (target) => setState(() {
-                            _galleryIndex = target;
-                            _galleryJumpIndex = target;
-                            _galleryJumpVersion++;
-                          }),
-                          durationOverride: _realDurationSeconds > 0 ? _realDurationSeconds : null,
-                          playing: _playing,
-                          liked: router.isLiked(post),
-                          clean: _clean,
-                          boost: _boost,
-                          rate: _rate,
-                          locksSpeed: _locksSpeed,
-                          onTogglePlay: () =>
-                              setState(() => _playing = !_playing),
-                          onToggleLike: () => router.toggleLike(post),
-                          onScrub: (v) => setState(() {
-                            _progress = v;
-                            _seekTarget = v;
-                            _seekVersion++;
-                          }),
+                        child: RepaintBoundary(
+                          child: ValueListenableBuilder<({double progress, int duration})>(
+                            valueListenable: _progressState,
+                            builder: (context, ps, _) => GlassBar(
+                              post: post,
+                              progress: ps.progress,
+                              galleryIndex: _galleryIndex,
+                              galleryCount: galleryCount,
+                              onGalleryFlip: (target) => setState(() {
+                                _galleryIndex = target;
+                                _galleryJumpIndex = target;
+                                _galleryJumpVersion++;
+                              }),
+                              durationOverride: ps.duration > 0 ? ps.duration : null,
+                              playing: _playing,
+                              liked: router.isLiked(post),
+                              clean: _clean,
+                              boost: _boost,
+                              rate: _rate,
+                              locksSpeed: _locksSpeed,
+                              onTogglePlay: () =>
+                                  setState(() => _playing = !_playing),
+                              onToggleLike: () => router.toggleLike(post),
+                              onScrub: (v) {
+                                _progressState.value = (
+                                  progress: v,
+                                  duration: _progressState.value.duration,
+                                );
+                                setState(() {
+                                  _seekTarget = v;
+                                  _seekVersion++;
+                                });
+                              },
                           onOpenPanel: () {
                             HapticFeedback.lightImpact();
                             setState(() => _showsPanel = true);
                           },
                           onExitClean: () => setState(() => _clean = false),
                           onResetRate: () => setState(() => _rate = 1.0),
-                          onAuthorTap: () =>
-                              router.open(AppRoute.authorPage(post.author)),
+                              onAuthorTap: () =>
+                                  router.open(AppRoute.authorPage(post.author)),
+                            ),
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
+
+              // 首次进入手势引导（Awe 1.1.1：双指清屏 / 左右换频道）
+              if (widget.isMain && _showGestureGuide && !_clean && !_showsPanel)
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _showGestureGuide = false),
+                    child: ColoredBox(
+                      color: const Color(0x66000000),
+                      child: Center(
+                        child: Container(
+                          width: 280,
+                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
+                          decoration: BoxDecoration(
+                            color: const Color(0xCC1C1C1E),
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(
+                              color: const Color(0x33FFFFFF),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: const Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '手势操作提示',
+                                style: TextStyle(
+                                  color: Color(0xFFFFFFFF),
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              SizedBox(height: 14),
+                              Text(
+                                '· 左右滑动：切换频道（推荐 / 关注 / 同城 / 直播）
+· 双指张开：进入清屏模式
+· 双指捏合：退出清屏模式
+· 进度条上滑：展开评论区
+· 长按画面：倍速播放',
+                                style: TextStyle(
+                                  color: Color(0xDDFFFFFF),
+                                  fontSize: 13.5,
+                                  height: 1.6,
+                                ),
+                              ),
+                              SizedBox(height: 16),
+                              Text(
+                                '轻点任意处开始浏览',
+                                style: TextStyle(
+                                  color: Color(0x99FFFFFF),
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
 
               // 5) 评论区：直接从底部 GlassBar 原地长出的液态玻璃面板（共享同一个 AweGlassHost）
               Positioned.fill(
@@ -571,6 +661,7 @@ class _VideoCanvas extends StatelessWidget {
     this.seekVersion = 0,
     this.seekTarget,
     this.onProgress,
+    this.onEnded,
     this.onGalleryPageChanged,
   });
 
@@ -585,6 +676,7 @@ class _VideoCanvas extends StatelessWidget {
   final int seekVersion;
   final double? seekTarget;
   final void Function(double progress, int durationSeconds)? onProgress;
+  final VoidCallback? onEnded;
   final ValueChanged<int>? onGalleryPageChanged;
 
   @override
@@ -624,6 +716,7 @@ class _VideoCanvas extends StatelessWidget {
             seekVersion: seekVersion,
             seekTarget: seekTarget,
             onProgress: onProgress,
+            onEnded: onEnded,
           ),
           Center(
             child: AnimatedOpacity(

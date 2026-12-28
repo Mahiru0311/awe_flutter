@@ -109,7 +109,6 @@ class _GlassBarState extends State<GlassBar> {
 
   @override
   Widget build(BuildContext context) {
-    final darkScheme = ColorScheme.of(context);
     final effectiveProgress = (_scrubValue ?? widget.progress).clamp(0.0, 1.0);
     final resolvedTotal = (widget.durationOverride != null && widget.durationOverride! > 0)
         ? widget.durationOverride!
@@ -208,7 +207,19 @@ class _GlassBarState extends State<GlassBar> {
                   }
                 },
                 child: AweGlassStyleTween(
-                  style: LiquidGlassStyle.regular(darkScheme),
+                  style: LiquidGlassStyle(
+                    tint: const Color(0xFF1C1C1E).withValues(alpha: 0.48),
+                    contrast: -0.25,
+                    blur: 3.0,
+                    saturation: 2.0,
+                    brightness: 1.0,
+                    rim: 0.16,
+                    rimWidth: 0.85,
+                    rimTail: 0.12,
+                    rimFocus: 0.8,
+                    rimAdded: 0.18,
+                    hairlineSide: 0.3,
+                  ),
                   borderRadius: BorderRadius.circular(widget.clean ? 22 : 27),
                   pressed: pressed,
                   glow: glow,
