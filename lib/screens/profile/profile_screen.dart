@@ -4,6 +4,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../app/models.dart';
 import '../../app/router.dart';
+import '../../shared/awe_avatar.dart';
 import '../../shared/awe_glyphs.dart';
 import '../../shared/card_wall.dart';
 import '../../shared/glass_surface.dart';
@@ -66,23 +67,7 @@ class _ProfileView extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      Container(
-                        width: 68,
-                        height: 68,
-                        decoration: BoxDecoration(
-                          color: author.avatarColor,
-                          shape: BoxShape.circle,
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          author.name.characters.first,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 26,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
+                      AweAvatar(author: author, size: 68),
                       const SizedBox(width: 16),
                       Expanded(
                         child: Column(
@@ -133,7 +118,7 @@ class _ProfileView extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 22),
-                  CardWall(posts: demoPosts.take(4).toList()),
+                  CardWall(posts: router.posts.take(4).toList()),
                 ],
               
             ),
@@ -145,36 +130,40 @@ class _ProfileView extends StatelessWidget {
             child: LiquidGlassGroup(
               child: Row(
                 children: [
-                  AweGlassPill(
-                    height: 44,
-                    padding: EdgeInsets.zero,
-                    onTap: () => Navigator.of(context).maybePop(),
-                    child: SizedBox(
-                      width: 44,
+                  BarItemPresence(
+                    child: AweGlassPill(
                       height: 44,
-                      child: Center(
-                        child: GlyphIcon(
-                          AweGlyphs.back,
-                          size: 20,
-                          color: scheme.onSurface,
+                      padding: EdgeInsets.zero,
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: GlyphIcon(
+                            AweGlyphs.back,
+                            size: 20,
+                            color: scheme.onSurface,
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const Spacer(),
                   if (isMe)
-                    AweGlassPill(
-                      height: 44,
-                      padding: EdgeInsets.zero,
-                      onTap: () => router.open(AppRoute.settings),
-                      child: SizedBox(
-                        width: 44,
+                    BarItemPresence(
+                      child: AweGlassPill(
                         height: 44,
-                        child: Center(
-                          child: GlyphIcon(
-                            AweGlyphs.settings,
-                            size: 20,
-                            color: scheme.onSurface,
+                        padding: EdgeInsets.zero,
+                        onTap: () => router.open(AppRoute.settings),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Center(
+                            child: GlyphIcon(
+                              AweGlyphs.settings,
+                              size: 20,
+                              color: scheme.onSurface,
+                            ),
                           ),
                         ),
                       ),

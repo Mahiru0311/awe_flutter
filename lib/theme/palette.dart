@@ -87,9 +87,11 @@ abstract final class AweTheme {
         onSurface: AweColors.inkDark,
         surfaceContainerLowest: AweColors.groupedDark,
         surfaceContainerLow: AweColors.pageDark,
-        surfaceContainer: AweColors.cardDark,
-        surfaceContainerHigh: const Color(0xFF252836),
-        surfaceContainerHighest: const Color(0xFF2F3345),
+        // 对齐 FlClash / iOS 27 深色液态玻璃：prism_ui 的 _darkGlassTint 基于 surfaceContainer 提亮 7 个色阶，
+        // 使用中性深灰可避免玻璃呈现浑浊蓝灰，同时保留页面背景的墨蓝层次。
+        surfaceContainer: const Color(0xFF1C1C1E),
+        surfaceContainerHigh: const Color(0xFF2C2C2E),
+        surfaceContainerHighest: const Color(0xFF3A3A3C),
         onSurfaceVariant: AweColors.inkDark.withValues(alpha: 0.62),
         outlineVariant: AweColors.inkDark.withValues(alpha: 0.12),
       ),

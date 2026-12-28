@@ -3,7 +3,9 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../app/models.dart';
+import '../core/app_feed.dart';
 import '../screens/watch/watch_screen.dart';
+import '../shared/awe_avatar.dart';
 import '../shared/awe_glyphs.dart';
 import '../theme/palette.dart';
 
@@ -122,7 +124,21 @@ class _WallCard extends StatelessWidget {
                         ),
                       ),
                       child: Stack(
+                        fit: StackFit.expand,
                         children: [
+                          if (post.coverUrl != null && post.coverUrl!.isNotEmpty)
+                            ClipRRect(
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(14),
+                              ),
+                              child: Image.network(
+                                post.coverUrl!,
+                                fit: BoxFit.cover,
+                                headers: AppFeed.mediaHeaders,
+                                errorBuilder: (_, __, ___) =>
+                                    const SizedBox.shrink(),
+                              ),
+                            ),
                           Positioned(
                             top: 8,
                             right: 8,
@@ -198,23 +214,7 @@ class _WallCard extends StatelessWidget {
                         const SizedBox(height: 8),
                         Row(
                           children: [
-                            Container(
-                              width: 18,
-                              height: 18,
-                              decoration: BoxDecoration(
-                                color: post.author.avatarColor,
-                                shape: BoxShape.circle,
-                              ),
-                              alignment: Alignment.center,
-                              child: Text(
-                                post.author.name.characters.first,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
+                            AweAvatar(author: post.author, size: 18),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(

@@ -28,6 +28,18 @@ class _WallScreenState extends State<WallScreen> {
   int _dockIndex = 0;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final router = RouterScope.of(context);
+      if (!router.usingRealFeed) {
+        router.loadRealFeed();
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _scroll.dispose();
     super.dispose();
@@ -35,10 +47,9 @@ class _WallScreenState extends State<WallScreen> {
 
   Future<void> _onRefresh() async {
     setState(() => _refreshing = true);
-    await Future<void>.delayed(const Duration(milliseconds: 850));
+    await RouterScope.of(context).loadRealFeed(notifyOnSuccess: true);
     if (mounted) {
       setState(() => _refreshing = false);
-      RouterScope.of(context).showNotice('已更新推荐内容');
     }
   }
 
@@ -66,7 +77,7 @@ class _WallScreenState extends State<WallScreen> {
                     12,
                     bottomPad + 92 + dockInset,
                   ),
-                  semanticChildCount: demoPosts.length,
+                  semanticChildCount: router.posts.length,
                   bounces: true,
                   refreshing: _refreshing,
                   onRefresh: _onRefresh,
@@ -74,7 +85,7 @@ class _WallScreenState extends State<WallScreen> {
                   refreshingLabel: '正在更新…',
                   sliver: SliverToBoxAdapter(
                     child: CardWall(
-                      posts: demoPosts,
+                      posts: router.posts,
                       onBeforeOpen: router.setResumeIndex,
                     ),
                   ),
@@ -107,19 +118,25 @@ class _WallScreenState extends State<WallScreen> {
                   ),
                   const SizedBox(width: 4),
                   // 直接复用 FlClash add.dart 同款 prism_ui 原生 PopupAnchor + PopupMenu！
-                  PopupAnchor(
-                    targetBuilder: (open) => AweGlassPill(
-                      height: 40,
-                      padding: EdgeInsets.zero,
-                      onTap: open,
-                      child: SizedBox(
-                        width: 40,
+                  // 注意：PopupAnchor._targetEnabled() 只识别 PressSurface 或 PressRegion，
+                  // 必须把 PressRegion(onTap: open) 放进 targetBuilder 才能正常触发展开与水滴形变动画。
+                  BarItemPresence(
+                    child: PopupAnchor(
+                      targetBuilder: (open) => PressRegion(
+                        shape: const CircleBorder(),
+                        onTap: open,
+                      child: AweGlassPill(
                         height: 40,
-                        child: Center(
-                          child: GlyphIcon(
-                            AweGlyphs.more,
-                            size: 20,
-                            color: scheme.onSurface,
+                        padding: EdgeInsets.zero,
+                        child: SizedBox(
+                          width: 40,
+                          height: 40,
+                          child: Center(
+                            child: GlyphIcon(
+                              AweGlyphs.more,
+                              size: 20,
+                              color: scheme.onSurface,
+                            ),
                           ),
                         ),
                       ),
@@ -138,6 +155,7 @@ class _WallScreenState extends State<WallScreen> {
                         ),
                       ],
                     ),
+                    ),
                   ),
                 ],
               ),
@@ -154,7 +172,7 @@ class _WallScreenState extends State<WallScreen> {
                   child: Builder(
                     builder: (context) {
                       final post =
-                          demoPosts[router.lastWatchedIndex % demoPosts.length];
+                          demoPosts[router.lastWatchedIndex % router.posts.length];
                       // 对齐 WallScreen.swift:90 matchedTransitionSource(id: "pill", in: zoom)
                       // 使用 prism_ui 原生 OpenContainer(zoom)：点击从胶囊原地缩放展开到 WatchScreen，返回时缩回胶囊！
                       final pillShape = RoundedSuperellipseBorder(

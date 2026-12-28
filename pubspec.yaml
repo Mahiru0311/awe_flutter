@@ -15,6 +15,10 @@ dependencies:
   # 执行: git submodule add https://github.com/chen08209/prism_ui.git plugins/prism_ui
   prism_ui:
     path: plugins/prism_ui
+  # 真实视频播放（Android ExoPlayer / Media3，官方插件，无 Material 依赖）
+  video_player: ^2.9.2
+  # 真实登录与 DouyinBridge 隐藏签名页（Android WebView + CookieManager，官方插件，无 Material 依赖）
+  webview_flutter: ^4.10.0
 
 dev_dependencies:
   flutter_test:

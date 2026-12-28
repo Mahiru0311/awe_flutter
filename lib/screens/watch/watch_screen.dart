@@ -17,6 +17,7 @@ import 'gallery_view.dart';
 import 'glass_bar.dart';
 import 'post_panel.dart';
 import 'speed_hold.dart';
+import 'video_view.dart';
 
 /// 对应 Awe/Feed/WatchScreen.swift：
 /// - 始终深色（.immersive()）
@@ -45,12 +46,12 @@ class _WatchScreenState extends State<WatchScreen> {
   late int _currentIndex = widget.initialIndex;
 
   bool _playing = true;
+  bool _muted = false;
   bool _clean = false;
   double _progress = 0.28;
   double? _boost;
   double _rate = 1.0;
   bool _locksSpeed = false;
-  final Set<String> _likedIds = {};
   bool _danmakuOn = true;
   int _danmakuLanes = 4;
   DanmakuColorMode _danmakuColorMode = DanmakuColorMode.solid;
@@ -63,14 +64,21 @@ class _WatchScreenState extends State<WatchScreen> {
   bool _pinchTriggered = false;
   bool _showsPanel = false;
   int _galleryIndex = 0;
+  int _galleryJumpVersion = 0;
+  int? _galleryJumpIndex;
+  int _seekVersion = 0;
+  double? _seekTarget;
+  int _realDurationSeconds = 0;
 
   @override
   void initState() {
     super.initState();
     _clockTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted || !_playing) return;
-      final post = demoPosts[_currentIndex % demoPosts.length];
+      final posts = RouterScope.of(context).posts;
+      final post = posts[_currentIndex % posts.length];
       if (post.isLive || post.isGallery || post.durationSeconds <= 0) return;
+      if (post.videoUrl != null && post.videoUrl!.isNotEmpty) return;
       final effective = _boost ?? _rate;
       setState(() {
         _progress += (0.25 * effective) / post.durationSeconds;
@@ -108,7 +116,11 @@ class _WatchScreenState extends State<WatchScreen> {
   @override
   Widget build(BuildContext context) {
     final router = RouterScope.of(context);
-    final post = demoPosts[_currentIndex % demoPosts.length];
+    final posts = router.posts;
+    final post = posts[_currentIndex % posts.length];
+    final galleryCount = (post.isGallery && post.imageUrls.isNotEmpty)
+        ? post.imageUrls.length
+        : 4;
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
 
@@ -147,8 +159,8 @@ class _WatchScreenState extends State<WatchScreen> {
                       controller: _hearts,
                       onSingleTap: () => setState(() => _playing = !_playing),
                       onPoke: (_) {
-                        if (!_likedIds.contains(post.id)) {
-                          setState(() => _likedIds.add(post.id));
+                        if (!router.isLiked(post)) {
+                          router.toggleLike(post);
                         }
                       },
                       child: Listener(
@@ -220,21 +232,47 @@ class _WatchScreenState extends State<WatchScreen> {
                                     _activePointers.length >= 2)
                                 ? const NeverScrollableScrollPhysics()
                                 : null,
-                            itemCount: demoPosts.length,
+                            itemCount: posts.length,
                           onPageChanged: (idx) {
                             setState(() {
                               _currentIndex = idx;
                               _galleryIndex = 0;
+                              _galleryJumpIndex = null;
                               _progress = 0.0;
+                              _realDurationSeconds = 0;
                               _playing = true;
                             });
                             router.setResumeIndex(idx);
+                            final prevIdx = idx > 0 ? idx - 1 : -1;
+                            router.bridge.reportWatch(
+                              posts[idx],
+                              preId: prevIdx >= 0 ? posts[prevIdx].id : '',
+                              preSeen: prevIdx >= 0,
+                            );
                           },
                           itemBuilder: (context, idx) {
+                            final item = posts[idx];
+                            final isCurrent = idx == _currentIndex;
                             return _VideoCanvas(
-                              post: demoPosts[idx],
-                              playing: _playing && idx == _currentIndex,
+                              post: item,
+                              playing: _playing && isCurrent,
+                              isActive: isCurrent,
+                              playbackSpeed: _boost ?? _rate,
+                              muted: _muted,
+                              galleryJumpVersion:
+                                  isCurrent ? _galleryJumpVersion : 0,
+                              galleryJumpIndex:
+                                  isCurrent ? _galleryJumpIndex : null,
+                              seekVersion: isCurrent ? _seekVersion : 0,
+                              seekTarget: isCurrent ? _seekTarget : null,
                               clean: _clean,
+                              onProgress: (p, dur) {
+                                if (!mounted || idx != _currentIndex) return;
+                                setState(() {
+                                  _progress = p;
+                                  _realDurationSeconds = dur;
+                                });
+                              },
                               onGalleryPageChanged: (i) {
                                 if (idx == _currentIndex) {
                                   setState(() => _galleryIndex = i);
@@ -291,7 +329,7 @@ class _WatchScreenState extends State<WatchScreen> {
                       ToolStripItem(
                         title: '刷新',
                         glyph: AweGlyphs.refresh,
-                        onTap: () => router.showNotice('已刷新当前频道（待接入 AweCore）'),
+                        onTap: () => router.loadRealFeed(),
                       ),
                       ToolStripItem(
                         title: '首页',
@@ -318,7 +356,7 @@ class _WatchScreenState extends State<WatchScreen> {
                       ToolStripItem(
                         title: '不感兴趣',
                         glyph: AweGlyphs.thumbsDown,
-                        onTap: () => router.showNotice('将减少推荐此类内容'),
+                        onTap: () => router.dislikePost(post),
                       ),
                       ToolStripItem(
                         title: '设置',
@@ -327,9 +365,13 @@ class _WatchScreenState extends State<WatchScreen> {
                       ),
                     ] else ...[
                       ToolStripItem(
-                        title: '听抖音',
-                        glyph: AweGlyphs.headphones,
-                        onTap: () => router.showNotice('听抖音后台播放（待接入 ListenScreen）'),
+                        title: _muted ? '取消静音' : '静音',
+                        glyph: _muted ? AweGlyphs.volumeOff : AweGlyphs.volumeOn,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _muted = !_muted);
+                          router.showNotice(_muted ? '已静音' : '已开启声音');
+                        },
                       ),
                       ToolStripItem(
                         title: _rate == 1.0
@@ -421,7 +463,7 @@ class _WatchScreenState extends State<WatchScreen> {
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              for (int i = 0; i < 4; i++)
+                              for (int i = 0; i < galleryCount; i++)
                                 AnimatedContainer(
                                   duration: const Duration(milliseconds: 220),
                                   margin: const EdgeInsets.symmetric(horizontal: 3),
@@ -441,24 +483,28 @@ class _WatchScreenState extends State<WatchScreen> {
                         child: GlassBar(
                           post: post,
                           progress: _progress,
+                          galleryIndex: _galleryIndex,
+                          galleryCount: galleryCount,
+                          onGalleryFlip: (target) => setState(() {
+                            _galleryIndex = target;
+                            _galleryJumpIndex = target;
+                            _galleryJumpVersion++;
+                          }),
+                          durationOverride: _realDurationSeconds > 0 ? _realDurationSeconds : null,
                           playing: _playing,
-                          liked: _likedIds.contains(post.id),
+                          liked: router.isLiked(post),
                           clean: _clean,
                           boost: _boost,
                           rate: _rate,
                           locksSpeed: _locksSpeed,
                           onTogglePlay: () =>
                               setState(() => _playing = !_playing),
-                          onToggleLike: () {
-                            setState(() {
-                              if (_likedIds.contains(post.id)) {
-                                _likedIds.remove(post.id);
-                              } else {
-                                _likedIds.add(post.id);
-                              }
-                            });
-                          },
-                          onScrub: (v) => setState(() => _progress = v),
+                          onToggleLike: () => router.toggleLike(post),
+                          onScrub: (v) => setState(() {
+                            _progress = v;
+                            _seekTarget = v;
+                            _seekVersion++;
+                          }),
                           onOpenPanel: () {
                             HapticFeedback.lightImpact();
                             setState(() => _showsPanel = true);
@@ -480,16 +526,8 @@ class _WatchScreenState extends State<WatchScreen> {
                   visible: _showsPanel,
                   post: post,
                   bottomPad: bottomPad,
-                  liked: _likedIds.contains(post.id),
-                  onToggleLike: () {
-                    setState(() {
-                      if (_likedIds.contains(post.id)) {
-                        _likedIds.remove(post.id);
-                      } else {
-                        _likedIds.add(post.id);
-                      }
-                    });
-                  },
+                  liked: router.isLiked(post),
+                  onToggleLike: () => router.toggleLike(post),
                   onClose: () => setState(() => _showsPanel = false),
                 ),
               ),
@@ -506,13 +544,29 @@ class _VideoCanvas extends StatelessWidget {
   const _VideoCanvas({
     required this.post,
     required this.playing,
+    required this.isActive,
+    required this.playbackSpeed,
     required this.clean,
+    this.muted = false,
+    this.galleryJumpVersion = 0,
+    this.galleryJumpIndex,
+    this.seekVersion = 0,
+    this.seekTarget,
+    this.onProgress,
     this.onGalleryPageChanged,
   });
 
   final Post post;
   final bool playing;
+  final bool isActive;
+  final double playbackSpeed;
   final bool clean;
+  final bool muted;
+  final int galleryJumpVersion;
+  final int? galleryJumpIndex;
+  final int seekVersion;
+  final double? seekTarget;
+  final void Function(double progress, int durationSeconds)? onProgress;
   final ValueChanged<int>? onGalleryPageChanged;
 
   @override
@@ -528,8 +582,43 @@ class _VideoCanvas extends StatelessWidget {
       return Stack(
         fit: StackFit.expand,
         children: [
-          GalleryView(slides: slides, onPageChanged: onGalleryPageChanged),
+          GalleryView(
+            slides: slides,
+            imageUrls: post.imageUrls,
+            jumpVersion: galleryJumpVersion,
+            jumpIndex: galleryJumpIndex,
+            onPageChanged: onGalleryPageChanged,
+          ),
+        ],
+      );
+    }
 
+    if (post.videoUrl != null && post.videoUrl!.isNotEmpty) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          AweVideoView(
+            post: post,
+            playing: playing,
+            isActive: isActive,
+            playbackSpeed: playbackSpeed,
+            muted: muted,
+            seekVersion: seekVersion,
+            seekTarget: seekTarget,
+            onProgress: onProgress,
+          ),
+          Center(
+            child: AnimatedOpacity(
+              opacity: playing ? 0.0 : 1.0,
+              duration: const Duration(milliseconds: 180),
+              child: const AweSymbolReplace(
+                glyph: AweGlyphs.play,
+                size: 64,
+                fill: 1,
+                color: Color(0xCCFFFFFF),
+              ),
+            ),
+          ),
         ],
       );
     }

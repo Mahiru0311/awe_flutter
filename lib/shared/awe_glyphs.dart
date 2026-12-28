@@ -175,7 +175,20 @@ abstract final class AweGlyphs {
   ]);
   static const trash = delete;
 
-  /// 图集 / photo（复用 FlClash AppGlyphs.photos）
+    /// 单张图片 / photo（对应 Awe Shared/Composer.swift:50）
+  static const photo = Glyph([
+    GlyphBox(3.2, 4.6, 20.8, 19.4, 2.8),
+    GlyphPolyline([
+      GlyphVertex(3.4, 15.8),
+      GlyphVertex(8.2, 11.2, 0.9),
+      GlyphVertex(12.6, 15.4, 0.8),
+      GlyphVertex(15.2, 13.0, 0.8),
+      GlyphVertex(20.6, 17.6),
+    ], role: GlyphRole.detail),
+    GlyphCircle(15.6, 9.2, 1.5, role: GlyphRole.detail, solid: true),
+  ]);
+
+  /// 图集 / photo.on.rectangle（复用 FlClash AppGlyphs.photos）
   static const photos = Glyph([
     GlyphBox(3, 6.4, 17.6, 21, 2.6),
     GlyphPolyline([
@@ -464,6 +477,40 @@ abstract final class AweGlyphs {
     GlyphCircle(9.0, 10.0, 1.0, role: GlyphRole.detail, solid: true),
     GlyphCircle(15.0, 10.0, 1.0, role: GlyphRole.detail, solid: true),
     GlyphArc(12, 11.4, 4.6, math.pi * 0.18, math.pi * 0.64, role: GlyphRole.detail),
+  ]);
+
+  /// 音量开启 / speaker.wave.2
+  static const volumeOn = Glyph([
+    GlyphPolyline([
+      GlyphVertex(4.0, 9.5, 0.8),
+      GlyphVertex(7.8, 9.5, 0.6),
+      GlyphVertex(12.2, 5.6, 0.9),
+      GlyphVertex(12.2, 18.4, 0.9),
+      GlyphVertex(7.8, 14.5, 0.6),
+      GlyphVertex(4.0, 14.5, 0.8),
+    ], closed: true),
+    GlyphArc(12.6, 12.0, 3.6, -0.85, 1.7, role: GlyphRole.line),
+    GlyphArc(12.6, 12.0, 6.8, -0.85, 1.7, role: GlyphRole.line),
+  ]);
+
+  /// 静音 / speaker.slash
+  static const volumeOff = Glyph([
+    GlyphPolyline([
+      GlyphVertex(4.0, 9.5, 0.8),
+      GlyphVertex(7.8, 9.5, 0.6),
+      GlyphVertex(12.2, 5.6, 0.9),
+      GlyphVertex(12.2, 18.4, 0.9),
+      GlyphVertex(7.8, 14.5, 0.6),
+      GlyphVertex(4.0, 14.5, 0.8),
+    ], closed: true),
+    GlyphPolyline([
+      GlyphVertex(15.6, 9.0),
+      GlyphVertex(20.4, 15.0),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(20.4, 9.0),
+      GlyphVertex(15.6, 15.0),
+    ], role: GlyphRole.line),
   ]);
 
   /// @ 艾特 / at（评论区输入框）

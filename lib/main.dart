@@ -2,6 +2,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'app/router.dart';
 import 'screens/wall/wall_screen.dart';
 import 'shared/glass_surface.dart';
@@ -62,6 +63,19 @@ class _AweAppState extends State<AweApp> {
                 ),
                 child: Stack(
                   children: [
+                    // 隐藏的 DouyinBridge 签名页（1x1 挂载在根层，共享 CookieManager，不拦截点击）
+                    Positioned(
+                      left: -10,
+                      top: -10,
+                      width: 1,
+                      height: 1,
+                      child: IgnorePointer(
+                        child: Opacity(
+                          opacity: 0.01,
+                          child: WebViewWidget(controller: _router.bridge.controller),
+                        ),
+                      ),
+                    ),
                     if (child != null) child,
                     Positioned(
                       top: MediaQuery.paddingOf(context).top + 10,

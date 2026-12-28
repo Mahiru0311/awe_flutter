@@ -135,29 +135,33 @@ class MessagesScreen extends StatelessWidget {
             child: LiquidGlassGroup(
               child: Row(
                 children: [
-                  AweGlassPill(
-                    height: 44,
-                    padding: EdgeInsets.zero,
-                    onTap: () => Navigator.of(context).maybePop(),
-                    child: SizedBox(
-                      width: 44,
+                  BarItemPresence(
+                    child: AweGlassPill(
                       height: 44,
-                      child: Center(
-                        child: GlyphIcon(
-                          AweGlyphs.back,
-                          size: 20,
-                          color: scheme.onSurface,
+                      padding: EdgeInsets.zero,
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: GlyphIcon(
+                            AweGlyphs.back,
+                            size: 20,
+                            color: scheme.onSurface,
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 12),
-                  Text(
-                    '消息',
-                    style: TextStyle(
-                      color: scheme.onSurface,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
+                  BarItemPresence.title(
+                    child: Text(
+                      '消息',
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],

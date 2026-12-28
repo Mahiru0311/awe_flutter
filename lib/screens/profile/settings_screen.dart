@@ -33,6 +33,65 @@ class SettingsScreen extends StatelessWidget {
               child: ListView(
                 padding: EdgeInsets.fromLTRB(16, topPad + 72, 16, 40),
                 children: [
+                  _SectionLabel('账号'),
+                  const SizedBox(height: 8),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (router.isLoggedIn) {
+                        router.logout();
+                      } else {
+                        router.open(AppRoute.login);
+                      }
+                    },
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: AweColors.card(context),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    router.isLoggedIn ? '已登录抖音' : '登录抖音账号',
+                                    style: TextStyle(
+                                      color: scheme.onSurface,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    router.isLoggedIn
+                                        ? '推荐流、评论、点赞与收藏已启用（点击退出登录）'
+                                        : '登录后启用真实推荐流、评论列表、点赞与收藏',
+                                    style: TextStyle(
+                                      color: scheme.onSurfaceVariant,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            GlyphIcon(
+                              AweGlyphs.chevronForward,
+                              size: 16,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
                   _SectionLabel('外观'),
                   const SizedBox(height: 8),
                   SegmentedControl<AweAppearance>(
@@ -147,34 +206,40 @@ class SettingsScreen extends StatelessWidget {
             top: topPad + 8,
             left: 14,
             right: 14,
-            child: Row(
-              children: [
-                AweGlassPill(
-                  height: 44,
-                  padding: EdgeInsets.zero,
-                  onTap: () => Navigator.of(context).maybePop(),
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Center(
-                      child: GlyphIcon(
-                        AweGlyphs.back,
-                        size: 20,
-                        color: scheme.onSurface,
+            child: LiquidGlassGroup(
+              child: Row(
+                children: [
+                  BarItemPresence(
+                    child: AweGlassPill(
+                      height: 44,
+                      padding: EdgeInsets.zero,
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: GlyphIcon(
+                            AweGlyphs.back,
+                            size: 20,
+                            color: scheme.onSurface,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  '设置',
-                  style: TextStyle(
-                    color: scheme.onSurface,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
+                  const SizedBox(width: 12),
+                  BarItemPresence.title(
+                    child: Text(
+                      '设置',
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],

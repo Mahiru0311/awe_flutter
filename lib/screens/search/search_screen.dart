@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
-import '../../app/models.dart';
 import '../../app/router.dart';
 import '../../shared/awe_animations.dart';
 import '../../shared/awe_glyphs.dart';
@@ -76,12 +75,26 @@ class _SearchScreenState extends State<SearchScreen> {
   int _guessPage = 0;
   int _refreshTick = 0;
   int _selectedBoard = 0;
+  List<({int? rank, String title, String heat})> _realHot = const [];
 
   @override
   void initState() {
     super.initState();
     _focusNode.addListener(_onFieldChanged);
     _controller.addListener(_onFieldChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadRealHot());
+  }
+
+  Future<void> _loadRealHot() async {
+    if (!mounted) return;
+    try {
+      final list = await RouterScope.of(context).bridge.fetchHotBoard();
+      if (mounted && list.isNotEmpty) {
+        setState(() => _realHot = list);
+      }
+    } catch (_) {
+      // 离线/未就绪时保留本地热榜兜底
+    }
   }
 
   void _onFieldChanged() {
@@ -147,7 +160,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              CardWall(posts: demoPosts.take(4).toList()),
+                              CardWall(posts: RouterScope.of(context).posts.take(4).toList()),
                             ],
                           ),
                         ),
@@ -182,18 +195,20 @@ class _SearchScreenState extends State<SearchScreen> {
             child: LiquidGlassGroup(
               child: Row(
                 children: [
-                  AweGlassPill(
-                    height: 44,
-                    padding: EdgeInsets.zero,
-                    onTap: () => Navigator.of(context).maybePop(),
-                    child: SizedBox(
-                      width: 44,
+                  BarItemPresence(
+                    child: AweGlassPill(
                       height: 44,
-                      child: Center(
-                        child: GlyphIcon(
-                          AweGlyphs.back,
-                          size: 20,
-                          color: scheme.onSurface,
+                      padding: EdgeInsets.zero,
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: GlyphIcon(
+                            AweGlyphs.back,
+                            size: 20,
+                            color: scheme.onSurface,
+                          ),
                         ),
                       ),
                     ),
@@ -427,7 +442,9 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _buildHotBoards(ColorScheme scheme) {
-    final rows = _boardData[_selectedBoard] ?? const [];
+    final rows = (_selectedBoard == 0 && _realHot.isNotEmpty)
+        ? _realHot
+        : (_boardData[_selectedBoard] ?? const []);
     final isDark = scheme.brightness == Brightness.dark;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

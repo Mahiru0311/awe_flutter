@@ -18,22 +18,74 @@ class Author {
     required this.name,
     this.place = '',
     this.avatarColor = const Color(0xFF2563EB),
+    this.avatarUrl,
     this.bio = '',
     this.followers = '12.4万',
     this.likes = '86.1万',
     this.following = '142',
     this.worksCount = 36,
+    this.uid,
   });
 
   final String id;
   final String name;
   final String place;
   final Color avatarColor;
+  final String? avatarUrl;
   final String bio;
   final String followers;
   final String likes;
   final String following;
   final int worksCount;
+  final String? uid;
+}
+
+/// 对应 DouyinBridge.swift 的真实评论结构（DYComment）
+class CommentItem {
+  const CommentItem({
+    required this.id,
+    required this.text,
+    required this.name,
+    this.avatarUrl,
+    this.digg = 0,
+    this.time = 0,
+    this.replies = 0,
+    this.ip,
+    this.userDigged = false,
+  });
+
+  final String id;
+  final String text;
+  final String name;
+  final String? avatarUrl;
+  final int digg;
+  final int time;
+  final int replies;
+  final String? ip;
+  final bool userDigged;
+
+  String get likesLabel =>
+      digg >= 10000 ? '${(digg / 10000).toStringAsFixed(1)}万' : '$digg';
+
+  String get timeLabel {
+    if (time <= 0) return '';
+    final diff = DateTime.now()
+        .difference(DateTime.fromMillisecondsSinceEpoch(time * 1000))
+        .inSeconds;
+    if (diff < 60) return '刚刚';
+    if (diff < 3600) return '${diff ~/ 60}分钟前';
+    if (diff < 86400) return '${diff ~/ 3600}小时前';
+    if (diff < 604800) return '${diff ~/ 86400}天前';
+    final dt = DateTime.fromMillisecondsSinceEpoch(time * 1000);
+    return '${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+  }
+
+  String get meta {
+    final t = timeLabel;
+    final loc = (ip ?? '').trim();
+    if (t.isNotEmpty && loc.isNotEmpty) return '$t · $loc';
+    return t.isNotEmpty ? t : loc;
+  }
 }
 
 class Post {
@@ -42,19 +94,33 @@ class Post {
     required this.words,
     required this.author,
     required this.likesLabel,
-    required this.aspect,
+    this.collectsLabel = '0',
+    this.sharesLabel = '0',
+    this.commentsLabel = '0',
+    this.aspect = 0.75,
     required this.gradient,
     this.isGallery = false,
     this.isLive = false,
     this.durationSeconds = 68,
     this.publishedLabel = '3小时前',
     this.place = '东京',
+    this.videoUrl,
+    this.coverUrl,
+    this.imageUrls = const [],
+    this.musicUrl,
+    this.awemeType = 0,
+    this.userDigged = false,
+    this.isCollected = false,
+    this.isReal = false,
   });
 
   final String id;
   final String words;
   final Author author;
   final String likesLabel;
+  final String collectsLabel;
+  final String sharesLabel;
+  final String commentsLabel;
   final double aspect;
   final List<Color> gradient;
   final bool isGallery;
@@ -62,97 +128,33 @@ class Post {
   final int durationSeconds;
   final String publishedLabel;
   final String place;
+  final String? videoUrl;
+  final String? coverUrl;
+  final List<String> imageUrls;
+  final String? musicUrl;
+  final int awemeType;
+  final bool userDigged;
+  final bool isCollected;
+  final bool isReal;
+
+  /// 对应 DouyinBridge.swift:59：107 = 西瓜视频 → 1，其余 0
+  int get diggItemType => awemeType == 107 ? 1 : 0;
 }
 
-/// 框架调试用的占位作品（第二步接入 AweCore 对应网络层）
+/// 仅作首次启动断网/加载前兜底的占位作品（一旦联网拉取成功立即被真实数据替换）
 final List<Post> demoPosts = [
   const Post(
     id: 'p1',
-    words: '雨后的十字路口，暖黄灯笼和湿漉漉的柏油路反射出柔和的蓝橙对比。',
-    author: Author(id: 'a1', name: '林间快门', place: '东京', avatarColor: Color(0xFF2563EB)),
-    likesLabel: '1.8万',
+    words: '正在连接抖音获取真实视频流…',
+    author: Author(id: 'a1', name: 'Awe', place: '加载中', avatarColor: Color(0xFF2563EB)),
+    likesLabel: '0',
+    collectsLabel: '0',
+    sharesLabel: '0',
+    commentsLabel: '0',
     aspect: 0.75,
-    gradient: [Color(0xFF1E3A5F), Color(0xFF0E1726), Color(0xFF9A3412)],
-    durationSeconds: 68,
-    place: '东京',
-  ),
-  const Post(
-    id: 'p2',
-    words: '在家做一杯干净的手冲：水温 91 度三段式注水记录。',
-    author: Author(id: 'a2', name: '手冲日记', place: '上海', avatarColor: Color(0xFFB45309)),
-    likesLabel: '4,320',
-    aspect: 0.75,
-    isGallery: true,
-    gradient: [Color(0xFF78350F), Color(0xFF451A03)],
+    gradient: [Color(0xFF1E293B), Color(0xFF0F172A)],
     durationSeconds: 0,
-    publishedLabel: '昨天',
-    place: '上海',
-  ),
-  const Post(
-    id: 'p3',
-    words: '清晨穿越雾气弥漫的林间盘山路，窗外安静得只有风声。',
-    author: Author(id: 'a3', name: '远山公路', place: '北海道', avatarColor: Color(0xFF0F766E)),
-    likesLabel: '9,124',
-    aspect: 1.33,
-    gradient: [Color(0xFF134E4A), Color(0xFF064E3B)],
-    durationSeconds: 92,
-    publishedLabel: '2天前',
-    place: '北海道',
-  ),
-  const Post(
-    id: 'p4',
-    words: '把日落前的最后二十分钟留在海边，退潮时的光线不用调色。',
-    author: Author(id: 'a4', name: '晚风与海', place: '镰仓', avatarColor: Color(0xFFDB2777)),
-    likesLabel: '2.6万',
-    aspect: 0.75,
-    gradient: [Color(0xFF475569), Color(0xFF9F1239), Color(0xFF1E293B)],
-    durationSeconds: 45,
-    publishedLabel: '5小时前',
-    place: '镰仓',
-  ),
-  const Post(
-    id: 'p5',
-    words: '周末整理咖啡角的小心得：陶瓷滤杯和胡桃木托盘很搭。',
-    author: Author(id: 'a5', name: '器物志', place: '杭州', avatarColor: Color(0xFF4B5563)),
-    likesLabel: '1,286',
-    aspect: 1.25,
-    isGallery: true,
-    gradient: [Color(0xFF334155), Color(0xFF1F2937)],
-    durationSeconds: 0,
-    publishedLabel: '4天前',
-    place: '杭州',
-  ),
-  const Post(
-    id: 'p6',
-    words: '夜间扫街慢门抓拍：1/60s 留住人群流动感。',
-    author: Author(id: 'a6', name: '夜行光影', place: '深圳', avatarColor: Color(0xFF4F46E5)),
-    likesLabel: '6,401',
-    aspect: 0.75,
-    gradient: [Color(0xFF312E81), Color(0xFF111827)],
-    durationSeconds: 54,
-    publishedLabel: '1周前',
-    place: '深圳',
-  ),
-  const Post(
-    id: 'p7',
-    words: '夜晚高架上的尾灯长曝光，把城市的节奏压成一条温柔的光带。',
-    author: Author(id: 'a7', name: '高架延时', place: '大阪', avatarColor: Color(0xFFEA580C)),
-    likesLabel: '3.2万',
-    aspect: 0.72,
-    gradient: [Color(0xFF1E1B4B), Color(0xFF7C2D12), Color(0xFF0F172A)],
-    durationSeconds: 38,
-    publishedLabel: '6小时前',
-    place: '大阪',
-  ),
-  const Post(
-    id: 'p8',
-    words: '雨滴在落地窗上慢慢汇成水痕，窗外霓虹被折成柔和的液态玻璃色块。',
-    author: Author(id: 'a8', name: '窗边白噪音', place: '京都', avatarColor: Color(0xFF0284C7)),
-    likesLabel: '1.1万',
-    aspect: 0.85,
-    gradient: [Color(0xFF0C4A6E), Color(0xFF1E293B), Color(0xFF3B0764)],
-    durationSeconds: 120,
-    publishedLabel: '3天前',
-    place: '京都',
+    publishedLabel: '刚刚',
+    place: '连接中',
   ),
 ];

@@ -213,9 +213,10 @@ class _LivePageState extends State<_LivePage> {
           top: topPad + 10,
           left: 14,
           right: 14,
-          child: AweGlassFade(
-            visible: !_isClear,
-            child: LiquidGlassGroup(
+          child: BarItemPresence(
+            child: AweGlassFade(
+              visible: !_isClear,
+              child: LiquidGlassGroup(
               child: Row(
                 children: [
                   // 主播信息胶囊（Flexible 防止 360dp 窄屏溢出）
@@ -404,6 +405,7 @@ class _LivePageState extends State<_LivePage> {
                     ),
                   ),
                 ],
+              ),
               ),
             ),
           ),
