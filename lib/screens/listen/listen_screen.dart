@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../app/router.dart';
 import '../../core/app_feed.dart';
@@ -227,10 +228,8 @@ class _ListenScreenState extends State<ListenScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         AweAvatar(
-                          url: post.author.avatarUrl,
-                          name: post.author.name,
+                          author: post.author,
                           size: 22,
-                          fallbackColor: post.author.avatarColor,
                         ),
                         const SizedBox(width: 8),
                         Text(
