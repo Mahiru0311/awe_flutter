@@ -148,6 +148,7 @@ class StreamFlash extends StatelessWidget {
           );
         },
         child: AweGlassPill(
+  steadyFrost: true,
           height: 46,
           padding: const EdgeInsets.symmetric(horizontal: 18),
           style: LiquidGlassStyle.regular(scheme).copyWith(

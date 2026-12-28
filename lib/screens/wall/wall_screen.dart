@@ -127,6 +127,9 @@ class _WallScreenState extends State<WallScreen> {
                       child: AweGlassPill(
                         height: 40,
                         padding: EdgeInsets.zero,
+                        elastic: false,
+                        steadyFrost: true,
+                        style: LiquidGlassStyle.regular(scheme),
                         child: SizedBox(
                           width: 40,
                           height: 40,
@@ -189,6 +192,8 @@ class _WallScreenState extends State<WallScreen> {
                             padding: const EdgeInsets.fromLTRB(7, 0, 10, 0),
                             pullPastEdges: true,
                             maxGrowth: 12,
+                            steadyFrost: true,
+                            style: LiquidGlassStyle.regular(scheme),
                             onTap: open,
                             child: Row(
                               mainAxisSize: MainAxisSize.min,

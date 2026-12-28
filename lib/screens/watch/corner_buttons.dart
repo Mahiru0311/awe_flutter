@@ -189,6 +189,7 @@ class _CornerButtonsState extends State<CornerButtons> {
                       child: child,
                     ),
                     child: AweGlassSurface(
+  steadyFrost: true,
                       borderRadius: BorderRadius.circular(24),
                       child: SizedBox(
                         width: CornerButtons._stripWidth,

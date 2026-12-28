@@ -133,6 +133,7 @@ class _WallCard extends StatelessWidget {
                               ),
                               child: Image.network(
                                 post.coverUrl!,
+                                cacheWidth: 540,
                                 fit: BoxFit.cover,
                                 headers: AppFeed.mediaHeaders,
                                 errorBuilder: (_, __, ___) =>

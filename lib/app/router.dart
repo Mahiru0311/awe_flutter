@@ -5,6 +5,7 @@ import 'package:prism_ui/prism_ui.dart';
 import '../app/models.dart';
 import '../core/app_feed.dart';
 import '../core/douyin_bridge.dart';
+import '../screens/listen/listen_screen.dart';
 import '../screens/live/live_room_screen.dart';
 import '../screens/messages/messages_screen.dart';
 import '../screens/profile/login_screen.dart';
@@ -20,6 +21,7 @@ enum AppRouteType {
   wall,
   watch,
   live,
+  listen,
   search,
   messages,
   me,
@@ -38,6 +40,7 @@ class AppRoute {
   static const feed = AppRoute._(AppRouteType.feed);
   static const wall = AppRoute._(AppRouteType.wall);
   static const live = AppRoute._(AppRouteType.live);
+  static AppRoute listen([int index = 0]) => AppRoute._(AppRouteType.listen, postIndex: index);
   static const search = AppRoute._(AppRouteType.search);
   static const messages = AppRoute._(AppRouteType.messages);
   static const me = AppRoute._(AppRouteType.me);
@@ -56,6 +59,8 @@ class AppRoute {
         return const WallScreen();
       case AppRouteType.live:
         return const LiveRoomScreen();
+      case AppRouteType.listen:
+        return ListenScreen(initialIndex: postIndex ?? 0);
       case AppRouteType.watch:
         return WatchScreen(initialIndex: postIndex ?? 0);
       case AppRouteType.search:
@@ -86,7 +91,7 @@ class AppRouter extends ChangeNotifier {
   final List<AppRoute> stack = [];
   StreamKind stream = StreamKind.recommended;
   AweAppearance appearance = AweAppearance.system;
-  LiquidGlassQuality? glassQuality = LiquidGlassQuality.ultra;
+  LiquidGlassQuality? glassQuality = LiquidGlassQuality.standard;
   bool useFloatingDock = false;
   bool showResumePill = true;
   int lastWatchedIndex = 0;

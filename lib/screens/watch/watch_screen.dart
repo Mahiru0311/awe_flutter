@@ -403,6 +403,11 @@ class _WatchScreenState extends State<WatchScreen> {
                         onTap: () => router.showNotice('清晰度切换（待接入 AweCore）'),
                       ),
                       ToolStripItem(
+                        title: '听抖音',
+                        glyph: AweGlyphs.headphones,
+                        onTap: () => router.open(AppRoute.listen(_currentIndex)),
+                      ),
+                      ToolStripItem(
                         title: '清屏',
                         glyph: AweGlyphs.clean,
                         onTap: () => setState(() => _clean = true),

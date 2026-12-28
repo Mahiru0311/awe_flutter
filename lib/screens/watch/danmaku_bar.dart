@@ -39,7 +39,6 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
 
   @override
   Widget build(BuildContext context) {
-    final darkScheme = ColorScheme.of(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -57,7 +56,19 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
                 child: child,
               ),
               child: LiquidGlass(
-                style: LiquidGlassStyle.menu(darkScheme),
+                style: LiquidGlassStyle(
+                  tint: const Color(0xFF1C1C1E).withValues(alpha: 0.56),
+                  contrast: -0.25,
+                  blur: 4,
+                  saturation: 2.1,
+                  brightness: 1.0,
+                  rim: 0.14,
+                  rimWidth: 0.85,
+                  rimTail: 0.12,
+                  rimFocus: 0.8,
+                  rimAdded: 0.18,
+                  hairlineSide: 0.3,
+                ),
                 borderRadius: BorderRadius.circular(20),
                 steadyFrost: true,
                 child: Container(

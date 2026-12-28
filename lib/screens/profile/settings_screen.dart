@@ -211,6 +211,7 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   BarItemPresence(
                     child: AweGlassPill(
+  steadyFrost: true,
                       height: 44,
                       padding: EdgeInsets.zero,
                       onTap: () => Navigator.of(context).maybePop(),

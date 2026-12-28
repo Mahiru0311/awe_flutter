@@ -46,6 +46,7 @@ class AweAvatar extends StatelessWidget {
           url,
           width: size,
           height: size,
+          cacheWidth: (size * 2).round().clamp(48, 256),
           fit: BoxFit.cover,
           headers: AppFeed.mediaHeaders,
           errorBuilder: (_, __, ___) => fallback,

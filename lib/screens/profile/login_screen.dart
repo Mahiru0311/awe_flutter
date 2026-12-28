@@ -116,6 +116,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   children: [
                     BarItemPresence(
                       child: AweGlassPill(
+  steadyFrost: true,
                         height: 44,
                         padding: EdgeInsets.zero,
                         onTap: () => Navigator.of(context).maybePop(),
@@ -149,6 +150,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(width: 10),
                     BarItemPresence(
                       child: AweGlassPill(
+  steadyFrost: true,
                         height: 44,
                         padding: EdgeInsets.zero,
                         onTap: () => _controller.loadRequest(Uri.parse(_loginUrl)),

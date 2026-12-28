@@ -132,6 +132,7 @@ class _ProfileView extends StatelessWidget {
                 children: [
                   BarItemPresence(
                     child: AweGlassPill(
+  steadyFrost: true,
                       height: 44,
                       padding: EdgeInsets.zero,
                       onTap: () => Navigator.of(context).maybePop(),
@@ -152,6 +153,7 @@ class _ProfileView extends StatelessWidget {
                   if (isMe)
                     BarItemPresence(
                       child: AweGlassPill(
+  steadyFrost: true,
                         height: 44,
                         padding: EdgeInsets.zero,
                         onTap: () => router.open(AppRoute.settings),

@@ -48,6 +48,327 @@ class DouyinBridge extends ChangeNotifier {
     _initController();
   }
 
+
+  // ---------------------------------------------------------------------------
+  // 1:1 补齐 AweCore 搜索 / 个人主页分页 / 评论进阶 / 弹幕真实接口
+  // ---------------------------------------------------------------------------
+
+  static String _fmtCount(num? v) {
+    final n = (v ?? 0).toInt();
+    if (n >= 10000) return '${(n / 10000).toStringAsFixed(1)}万';
+    return '$n';
+  }
+
+  /// 搜索联想词：GET /aweme/v1/web/search/sug/
+  Future<List<String>> fetchSearchSug(String keyword) async {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return const [];
+    final raw = await _callJs(_searchSugJS, {'kw': kw});
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+  }
+
+  /// 综合搜索：GET /aweme/v1/web/general/search/single/
+  Future<({List<Post> items, String cursor, bool hasMore})> searchGeneral(
+    String keyword, {
+    String cursor = '0',
+  }) async {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return (items: const <Post>[], cursor: '0', hasMore: false);
+    final raw = await _callJs(_searchGeneralJS, {'kw': kw, 'cursor': cursor});
+    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final rawItems = (map['items'] as List<dynamic>?) ?? const [];
+    final posts = <Post>[];
+    for (final it in rawItems) {
+      if (it is Map<String, dynamic>) {
+        final parsed = _parseSimplePost(it);
+        if (parsed != null) posts.add(parsed);
+      }
+    }
+    return (
+      items: posts,
+      cursor: (map['cursor'] ?? '0').toString(),
+      hasMore: map['hasMore'] == true,
+    );
+  }
+
+  /// 楼中楼回复列表：GET /aweme/v1/web/comment/list/reply/
+  Future<CommentPage> fetchCommentReplies(
+    String awemeId,
+    String commentId, {
+    String cursor = '0',
+  }) async {
+    final raw = await _callJs(_commentReplyJS, {
+      'id': awemeId,
+      'cid': commentId,
+      'cursor': cursor,
+    });
+    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final items = ((map['comments'] as List<dynamic>?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map((c) => CommentItem(
+              id: (c['cid'] ?? '').toString(),
+              name: (c['user'] ?? '').toString(),
+              avatarUrl: (c['avatar'] as String?)?.isNotEmpty == true
+                  ? c['avatar'] as String
+                  : null,
+              text: (c['text'] ?? '').toString(),
+              time: (c['time'] as num?)?.toInt() ?? 0,
+              digg: (c['digg'] as num?)?.toInt() ?? 0,
+              userDigged: c['digged'] == true,
+              replies: 0,
+            ))
+        .toList();
+    return CommentPage(
+      items: items,
+      total: (map['total'] as num?)?.toInt() ?? items.length,
+      cursor: (map['cursor'] as num?)?.toInt() ?? 0,
+      hasMore: map['hasMore'] == true,
+    );
+  }
+
+  /// 删除自己的评论：POST /aweme/v1/web/comment/delete
+  Future<ActionResult> deleteComment(String cid) async {
+    final raw = await _callJs(_commentDeleteJS, {'cid': cid});
+    return _evaluateAction(raw, '删除评论');
+  }
+
+  /// 评论发图 ImageX 临时上传凭证：GET /aweme/v1/web/comment/upload/auth/
+  Future<Map<String, dynamic>> fetchCommentUploadAuth() async {
+    final raw = await _callJs(_commentUploadAuthJS, const {});
+    return jsonDecode(raw) as Map<String, dynamic>;
+  }
+
+  /// @ 好友列表：GET /aweme/v1/web/familiar/atlist/
+  Future<List<({String name, String secUid, String? avatar})>> fetchAtList({
+    String cursor = '0',
+  }) async {
+    final raw = await _callJs(_atListJS, {'cursor': cursor});
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map((m) => (
+              name: (m['name'] ?? '').toString(),
+              secUid: (m['secUid'] ?? '').toString(),
+              avatar: (m['avatar'] as String?)?.isNotEmpty == true
+                  ? m['avatar'] as String
+                  : null,
+            ))
+        .where((e) => e.name.isNotEmpty)
+        .toList();
+  }
+
+  /// 真实弹幕流：GET /aweme/v1/web/danmaku/get_v2/
+  Future<List<({String id, String text, double offsetSec})>> fetchDanmaku(
+    String awemeId, {
+    int durationMs = 60000,
+  }) async {
+    final raw = await _callJs(_danmakuGetJS, {
+      'id': awemeId,
+      'dur': '${durationMs <= 0 ? 60000 : durationMs}',
+    });
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map((m) => (
+              id: (m['id'] ?? '').toString(),
+              text: (m['text'] ?? '').toString(),
+              offsetSec: ((m['offset'] as num?)?.toDouble() ?? 0) / 1000.0,
+            ))
+        .where((e) => e.text.isNotEmpty)
+        .toList();
+  }
+
+  /// 发送弹幕：POST /aweme/v1/web/danmaku/post_v2/
+  Future<ActionResult> postDanmaku(
+    String awemeId, {
+    required int offsetMs,
+    required String text,
+  }) async {
+    final raw = await _callJs(_danmakuPostJS, {
+      'id': awemeId,
+      'offset': '$offsetMs',
+      'text': text,
+    });
+    return _evaluateAction(raw, '发送弹幕');
+  }
+
+  /// 个人主页分页：post / favorite / collection / history / watchlater / follow
+  Future<({List<Post> items, String cursor, bool hasMore})> fetchPagedFeedList(
+    String kind, {
+    String secUid = '',
+    String cursor = '0',
+  }) async {
+    final raw = await _callJs(_pagedListJS, {
+      'kind': kind,
+      'sec': secUid,
+      'cursor': cursor,
+    });
+    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final rawItems = (map['items'] as List<dynamic>?) ?? const [];
+    final posts = <Post>[];
+    for (final it in rawItems) {
+      if (it is Map<String, dynamic>) {
+        final parsed = _parseSimplePost(it);
+        if (parsed != null) posts.add(parsed);
+      }
+    }
+    return (
+      items: posts,
+      cursor: (map['cursor'] ?? '0').toString(),
+      hasMore: map['hasMore'] == true,
+    );
+  }
+
+  Post? _parseSimplePost(Map<String, dynamic> m) {
+    final id = (m['id'] ?? '').toString();
+    if (id.isEmpty) return null;
+    final authorName = (m['author'] ?? '抖音用户').toString();
+    final avatar = (m['avatar'] as String?)?.isNotEmpty == true
+        ? m['avatar'] as String
+        : null;
+    final cover = (m['cover'] as String?)?.isNotEmpty == true
+        ? m['cover'] as String
+        : null;
+    final video = (m['video'] as String?)?.isNotEmpty == true
+        ? m['video'] as String
+        : null;
+    return Post(
+      id: id,
+      words: (m['desc'] ?? '').toString(),
+      author: Author(
+        id: (m['uid'] ?? authorName).toString(),
+        name: authorName,
+        uid: (m['uid'] ?? '').toString(),
+        avatarUrl: avatar,
+      ),
+      likesLabel: _fmtCount(m['likes'] as num?),
+      commentsLabel: _fmtCount(m['comments'] as num?),
+      collectsLabel: _fmtCount(m['collects'] as num?),
+      sharesLabel: _fmtCount(m['shares'] as num?),
+      durationSeconds: ((m['dur'] as num?)?.toInt() ?? 0) ~/ 1000,
+      aspect: 0.72,
+      isGallery: video == null,
+      coverUrl: cover,
+      videoUrl: video,
+      isReal: true,
+      gradient: const [Color(0xFF1F2433), Color(0xFF14161F)],
+    );
+  }
+
+  static const String _searchSugJS = r'''
+const r = await window.__aweReq('GET', '/aweme/v1/web/search/sug/?' + window.__aweQ({ keyword: __a.kw, source: 'aweme_video_web', from_group_id: '' }));
+const d = window.__aweParse(r.t) || {};
+const list = (d.sug_list || []).map(x => x && x.content).filter(Boolean);
+return JSON.stringify(list);
+''';
+
+  static const String _searchGeneralJS = r'''
+const r = await window.__aweReq('GET', '/aweme/v1/web/general/search/single/?' + window.__aweQ({
+  search_channel: 'aweme_general', keyword: __a.kw, search_source: 'normal_search', offset: __a.cursor, count: '15'
+}));
+const d = window.__aweParse(r.t) || {};
+const mapAweme = (a) => {
+  if (!a || !a.aweme_id) return null;
+  const st = a.statistics || {}, au = a.author || {}, v = a.video || {};
+  const cv = ((v.origin_cover || v.cover || {}).url_list || [])[0] || '';
+  const play = ((v.play_addr || {}).url_list || [])[0] || '';
+  const av = ((au.avatar_thumb || {}).url_list || [])[0] || '';
+  return { id: a.aweme_id, desc: a.desc || '', author: au.nickname || '', uid: au.uid || '', secUid: au.sec_uid || '',
+    avatar: av, cover: cv, video: play, dur: v.duration || 0,
+    likes: st.digg_count || 0, comments: st.comment_count || 0, collects: st.collect_count || 0, shares: st.share_count || 0 };
+};
+const items = (d.data || []).map(x => mapAweme(x && x.aweme_info)).filter(Boolean);
+return JSON.stringify({ items, cursor: String(d.cursor ?? '0'), hasMore: !!d.has_more });
+''';
+
+  static const String _commentReplyJS = r'''
+const r = await window.__aweReq('GET', '/aweme/v1/web/comment/list/reply/?' + window.__aweQ({
+  item_id: __a.id, comment_id: __a.cid, cut_version: '1', cursor: __a.cursor, count: '10', item_type: '0'
+}));
+const d = window.__aweParse(r.t) || {};
+const comments = (d.comments || []).filter(Boolean).map(c => ({
+  cid: c.cid || '',
+  user: (c.user || {}).nickname || '',
+  avatar: (((c.user || {}).avatar_thumb || {}).url_list || [])[0] || '',
+  text: c.text || '',
+  time: c.create_time || 0,
+  digg: c.digg_count || 0,
+  digged: !!c.user_digged,
+}));
+return JSON.stringify({ comments, total: d.total || comments.length, cursor: d.cursor || 0, hasMore: !!d.has_more });
+''';
+
+  static const String _commentDeleteJS = r'''
+await window.__aweSdkReady(6000);
+const r = await window.__aweReq('POST', '/aweme/v1/web/comment/delete?' + window.__aweQ({ cid: __a.cid, channel_id: '0', app_name: 'aweme' }), '', { 'x-secsdk-csrf-token': 'DOWNGRADE' });
+const d = window.__aweParse(r.t) || {};
+return JSON.stringify({ status: r.s, statusCode: typeof d.status_code === 'number' ? d.status_code : null, msg: d.status_msg || '' });
+''';
+
+  static const String _commentUploadAuthJS = r'''
+const r = await window.__aweReq('GET', '/aweme/v1/web/comment/upload/auth/?' + window.__aweQ({ content_type: '0' }));
+const d = window.__aweParse(r.t) || {};
+return JSON.stringify({ status: r.s, statusCode: d.status_code ?? null, msg: d.status_msg || '', auth: d.auth || null });
+''';
+
+  static const String _atListJS = r'''
+const r = await window.__aweReq('GET', '/aweme/v1/web/familiar/atlist/?' + window.__aweQ({ count: '20', cursor: __a.cursor, scene: 'comment' }));
+const d = window.__aweParse(r.t) || {};
+const users = (d.user_list || []).filter(Boolean).map(u => ({
+  name: u.nickname || '', secUid: u.sec_uid || '', avatar: ((u.avatar_thumb || {}).url_list || [])[0] || ''
+}));
+return JSON.stringify(users);
+''';
+
+  static const String _danmakuGetJS = r'''
+const r = await window.__aweReq('GET', '/aweme/v1/web/danmaku/get_v2/?' + window.__aweQ({
+  app_name: 'aweme', format: 'json', group_id: __a.id, item_id: __a.id, start_time: '0', end_time: __a.dur, duration: __a.dur
+}));
+const d = window.__aweParse(r.t) || {};
+const list = (d.danmaku_list || []).filter(Boolean).map(x => ({
+  id: String(x.danmaku_id || x.id || ''), text: x.text || '', offset: x.offset_time || 0
+}));
+return JSON.stringify(list);
+''';
+
+  static const String _danmakuPostJS = r'''
+await window.__aweSdkReady(6000);
+const r = await window.__aweReq('POST', '/aweme/v1/web/danmaku/post_v2/?' + window.__aweQ({
+  item_id: __a.id, offset_time: __a.offset, text: __a.text, user_id: '', enter_from: 'video_detail', previous_page: 'video_detail'
+}), '', { 'x-secsdk-csrf-token': 'DOWNGRADE' });
+const d = window.__aweParse(r.t) || {};
+return JSON.stringify({ status: r.s, statusCode: typeof d.status_code === 'number' ? d.status_code : null, msg: d.status_msg || '' });
+''';
+
+  static const String _pagedListJS = r'''
+let r;
+if (__a.kind === 'post') {
+  r = await window.__aweReq('GET', '/aweme/v1/web/aweme/post/?' + window.__aweQ({ sec_user_id: __a.sec, max_cursor: __a.cursor, count: '18', cut_version: '1' }));
+} else if (__a.kind === 'favorite') {
+  r = await window.__aweReq('GET', '/aweme/v1/web/aweme/favorite/?' + window.__aweQ({ sec_user_id: __a.sec, max_cursor: __a.cursor, min_cursor: '0', count: '18', cut_version: '1' }));
+} else if (__a.kind === 'collection') {
+  r = await window.__aweReq('POST', '/aweme/v1/web/aweme/listcollection/?' + window.__aweQ({ cursor: __a.cursor, count: '18' }), 'count=18&cursor=' + __a.cursor);
+} else if (__a.kind === 'history') {
+  r = await window.__aweReq('GET', '/aweme/v1/web/history/read/?' + window.__aweQ({ max_cursor: __a.cursor, count: '20' }));
+} else if (__a.kind === 'watchlater') {
+  r = await window.__aweReq('GET', '/aweme/v1/web/watchlater/list/?' + window.__aweQ({ cursor: __a.cursor, count: '20', offset: __a.cursor }));
+} else {
+  r = await window.__aweReq('GET', '/aweme/v1/web/follow/feed/?' + window.__aweQ({ cursor: __a.cursor, level: '1', count: '20', pull_type: __a.cursor === '0' ? '0' : '2' }));
+}
+const d = window.__aweParse(r.t) || {};
+const list = (d.aweme_list || d.items || []).filter(Boolean).map(a => {
+  const st = a.statistics || {}, au = a.author || {}, v = a.video || {};
+  return { id: a.aweme_id || '', desc: a.desc || '', author: au.nickname || '', uid: au.uid || '', secUid: au.sec_uid || '',
+    avatar: ((au.avatar_thumb || {}).url_list || [])[0] || '',
+    cover: ((v.origin_cover || v.cover || {}).url_list || [])[0] || '',
+    video: ((v.play_addr || {}).url_list || [])[0] || '',
+    dur: v.duration || 0,
+    likes: st.digg_count || 0, comments: st.comment_count || 0, collects: st.collect_count || 0, shares: st.share_count || 0 };
+});
+return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? '0'), hasMore: !!d.has_more });
+''';
+
   static const String _homeUrl = 'https://www.douyin.com/';
   static final int _installTime =
       DateTime.now().millisecondsSinceEpoch ~/ 1000;
