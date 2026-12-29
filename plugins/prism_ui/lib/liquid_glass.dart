@@ -55,6 +55,52 @@ final _noGoo = List<double>.unmodifiable(
 /// How much of iOS's glass the panes draw (.agents/architecture.md).
 enum LiquidGlassQuality { standard, ultra }
 
+/// Multipliers over every pane's tint, haze and contrast, for hosts that let
+/// people drag how clear the glass is. Each factor leaves the styles as they
+/// are written at 1. (Restored: the gesture/performance prism rollback dropped
+/// this class while lib/shared/glass_surface.dart still configures it.)
+class LiquidGlassTuning {
+  LiquidGlassTuning._();
+
+  static final LiquidGlassTuning instance = LiquidGlassTuning._();
+
+  double _tint = 1;
+  double _haze = 1;
+  double _contrast = 1;
+  int _revision = 0;
+
+  int get revision => _revision;
+  double get tint => _tint;
+  double get haze => _haze;
+  double get contrast => _contrast;
+
+  void configure({double? tint, double? haze, double? contrast}) {
+    final nextTint = (tint ?? _tint).clamp(0.0, 2.0);
+    final nextHaze = (haze ?? _haze).clamp(0.0, 2.0);
+    final nextContrast = (contrast ?? _contrast).clamp(0.0, 2.0);
+    if (nextTint == _tint && nextHaze == _haze && nextContrast == _contrast) {
+      return;
+    }
+    _tint = nextTint;
+    _haze = nextHaze;
+    _contrast = nextContrast;
+    _revision++;
+  }
+
+  LiquidGlassStyle apply(LiquidGlassStyle style) {
+    if (_tint == 1 && _haze == 1 && _contrast == 1) {
+      return style;
+    }
+    return style.copyWith(
+      tint: style.tint.withValues(
+        alpha: (style.tint.a * _tint).clamp(0.0, 1.0),
+      ),
+      contrast: style.contrast * _contrast,
+      haze: style.haze * _haze,
+    );
+  }
+}
+
 /// Whether the navigation dock and the buttons of a page's bar are glass.
 class LiquidGlassScope extends InheritedWidget {
   const LiquidGlassScope({
@@ -1029,7 +1075,7 @@ class _RenderLiquidGlass extends RenderProxyBox {
           _borderRadius ?? BorderRadius.circular(size.shortestSide / 2),
           shadows: _shadows,
         ),
-        style: _style,
+        style: LiquidGlassTuning.instance.apply(_style),
         group: _group,
         hold: _hold?.shift(offset),
         steadyFrost: _steadyFrost,
