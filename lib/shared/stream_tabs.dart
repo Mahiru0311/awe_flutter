@@ -237,6 +237,7 @@ class _ChannelBarState extends State<ChannelBar> {
           height: 40,
           padding: const EdgeInsets.symmetric(horizontal: 15),
           borderRadius: BorderRadius.circular(20),
+          style: AweGlassStyle.regular(ColorScheme.of(context)),
           elastic: true,
           maxGrowth: 6,
           onTap: _toggle,

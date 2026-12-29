@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import 'dart:async';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import '../../shared/awe_animations.dart';
 import '../../shared/awe_glyphs.dart';
 
-/// 1:1 复刻 Awe/Feed/SpeedHold.swift：
-/// - 左右各 30%：长按 0.35s 触发，初始 2.0×；每滑 34dp 换挡（0.25× 步进，0.25–3.0×）；
-///   下滑超过 54dp 锁定（锁定后水平偏移不再改挡位）
-/// - 中间 40%（0.3–0.7）：长按 0.35s 冒出轮盘，往一个方向滑高亮，松手执行
 class SpeedHoldDetector extends StatefulWidget {
   const SpeedHoldDetector({
     super.key,
@@ -17,14 +13,17 @@ class SpeedHoldDetector extends StatefulWidget {
     this.onWheelBegan,
     this.onWheelMoved,
     this.onWheelEnded,
+    this.onWheelCancelled,
     required this.child,
   });
 
   final bool enabled;
-  final void Function(double? boost, bool locks, double? lockedRate) onSpeedChanged;
+  final void Function(double? boost, bool locks, double? lockedRate)
+  onSpeedChanged;
   final ValueChanged<Offset>? onWheelBegan;
   final ValueChanged<Offset>? onWheelMoved;
   final VoidCallback? onWheelEnded;
+  final VoidCallback? onWheelCancelled;
   final Widget child;
 
   static const double minSpeed = 0.25;
@@ -32,7 +31,6 @@ class SpeedHoldDetector extends StatefulWidget {
   static const double gearStepPx = 34.0;
   static const double lockPullPx = 54.0;
   static const Duration holdDelay = Duration(milliseconds: 350);
-  /// 中间轮盘区：两边各留 30%
   static const double middleMin = 0.3;
   static const double middleMax = 0.7;
 
@@ -43,79 +41,81 @@ class SpeedHoldDetector extends StatefulWidget {
 enum _HoldMode { none, speed, wheel }
 
 class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
-  Timer? _holdTimer;
-  Offset? _downPos;
-  Offset _origin = Offset.zero;
-  int _pointers = 0;
+  final Set<int> _pointers = <int>{};
   _HoldMode _mode = _HoldMode.none;
   bool _locks = false;
+  bool _multiTouch = false;
   double _boost = 2.0;
   double _width = 1;
+  Offset _origin = Offset.zero;
 
   @override
-  void dispose() {
-    _holdTimer?.cancel();
-    super.dispose();
+  void didUpdateWidget(covariant SpeedHoldDetector oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled) {
+      _cancelActiveGesture();
+      _pointers.clear();
+      _multiTouch = false;
+    }
   }
 
-  void _onPointerDown(PointerDownEvent e) {
-    _pointers++;
-    if (_pointers >= 2) {
-      // 双指捏合/清屏时不触发长按倍速或轮盘
-      _holdTimer?.cancel();
-      _downPos = null;
-      return;
+  void _onPointerDown(PointerDownEvent event) {
+    _pointers.add(event.pointer);
+    if (_pointers.length > 1) {
+      _multiTouch = true;
+      _cancelActiveGesture();
     }
-    if (!widget.enabled || _mode != _HoldMode.none) return;
-    _downPos = e.localPosition;
-    _holdTimer?.cancel();
-    _holdTimer = Timer(SpeedHoldDetector.holdDelay, () {
-      if (!mounted || _downPos == null) return;
-      final at = _downPos!;
-      final frac = _width > 0 ? at.dx / _width : 0.5;
-      final inMiddle = frac >= SpeedHoldDetector.middleMin &&
-          frac <= SpeedHoldDetector.middleMax;
-      if (inMiddle && widget.onWheelBegan != null) {
-        _mode = _HoldMode.wheel;
-        HapticFeedback.mediumImpact();
-        widget.onWheelBegan!.call(at);
-        return;
-      }
-      _mode = _HoldMode.speed;
-      _origin = at;
-      _locks = false;
-      _boost = 2.0;
+  }
+
+  void _onPointerUp(PointerEvent event) {
+    _pointers.remove(event.pointer);
+    if (_pointers.isEmpty) _multiTouch = false;
+  }
+
+  void _onLongPressStart(LongPressStartDetails details) {
+    if (!widget.enabled || _multiTouch || _mode != _HoldMode.none) return;
+    final origin = details.localPosition;
+    final fraction = _width > 0 ? origin.dx / _width : 0.5;
+    final inMiddle =
+        fraction >= SpeedHoldDetector.middleMin &&
+        fraction <= SpeedHoldDetector.middleMax;
+    if (inMiddle && widget.onWheelBegan != null) {
+      _mode = _HoldMode.wheel;
       HapticFeedback.mediumImpact();
-      widget.onSpeedChanged(_boost, _locks, null);
-    });
-  }
-
-  void _onPointerMove(PointerMoveEvent e) {
-    if (_mode == _HoldMode.none) {
-      if (_downPos != null && (e.localPosition - _downPos!).distance > 18) {
-        _holdTimer?.cancel();
-        _downPos = null;
-      }
+      widget.onWheelBegan!(origin);
       return;
     }
+    _mode = _HoldMode.speed;
+    _origin = origin;
+    _locks = false;
+    _boost = 2.0;
+    HapticFeedback.mediumImpact();
+    widget.onSpeedChanged(_boost, _locks, null);
+  }
+
+  void _onLongPressMove(LongPressMoveUpdateDetails details) {
+    if (_multiTouch) return;
     if (_mode == _HoldMode.wheel) {
-      widget.onWheelMoved?.call(e.localPosition);
+      widget.onWheelMoved?.call(details.localPosition);
       return;
     }
     if (_mode != _HoldMode.speed) return;
-    final delta = e.localPosition - _origin;
+
+    final delta = details.localPosition - _origin;
     final down = delta.dy > SpeedHoldDetector.lockPullPx;
     if (down != _locks) {
       _locks = down;
       HapticFeedback.mediumImpact();
       widget.onSpeedChanged(_boost, _locks, null);
     }
-    // 往下锁的时候手会歪，挡位不再跟着变（对齐 SpeedHold.swift:66）
     if (down) return;
 
-    final steps = (delta.dx / SpeedHoldDetector.gearStepPx).truncate();
-    final nextSpeed = (2.0 + steps * 0.25)
-        .clamp(SpeedHoldDetector.minSpeed, SpeedHoldDetector.maxSpeed);
+    final steps =
+        (delta.dx / SpeedHoldDetector.gearStepPx).truncate();
+    final nextSpeed = (2.0 + steps * 0.25).clamp(
+      SpeedHoldDetector.minSpeed,
+      SpeedHoldDetector.maxSpeed,
+    );
     if (nextSpeed != _boost) {
       _boost = nextSpeed;
       HapticFeedback.selectionClick();
@@ -123,26 +123,36 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
     }
   }
 
-  void _end({required bool cancelled}) {
-    if (_pointers > 0) _pointers--;
-    _holdTimer?.cancel();
-    _downPos = null;
-    if (_mode == _HoldMode.none) return;
-    if (_mode == _HoldMode.wheel) {
-      _mode = _HoldMode.none;
-      // 取消（如切后台/被系统打断）不执行选中的轮盘项
-      if (!cancelled) {
-        widget.onWheelEnded?.call();
-      } else {
-        widget.onWheelEnded?.call();
-      }
+  void _onLongPressEnd(LongPressEndDetails details) {
+    if (_multiTouch) {
+      _cancelActiveGesture();
       return;
     }
+    if (_mode == _HoldMode.wheel) {
+      _mode = _HoldMode.none;
+      widget.onWheelEnded?.call();
+      return;
+    }
+    if (_mode == _HoldMode.speed) {
+      final lockedRate = _locks ? _boost : null;
+      _mode = _HoldMode.none;
+      _locks = false;
+      HapticFeedback.mediumImpact();
+      widget.onSpeedChanged(null, false, lockedRate);
+    }
+  }
+
+  void _onLongPressCancel() => _cancelActiveGesture();
+
+  void _cancelActiveGesture() {
+    final previousMode = _mode;
     _mode = _HoldMode.none;
-    final lockedRate = (!cancelled && _locks) ? _boost : null;
     _locks = false;
-    HapticFeedback.mediumImpact();
-    widget.onSpeedChanged(null, false, lockedRate);
+    if (previousMode == _HoldMode.speed) {
+      widget.onSpeedChanged(null, false, null);
+    } else if (previousMode == _HoldMode.wheel) {
+      widget.onWheelCancelled?.call();
+    }
   }
 
   @override
@@ -152,13 +162,32 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
         if (constraints.maxWidth.isFinite && constraints.maxWidth > 0) {
           _width = constraints.maxWidth;
         }
-        return Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: _onPointerDown,
-          onPointerMove: _onPointerMove,
-          onPointerUp: (_) => _end(cancelled: false),
-          onPointerCancel: (_) => _end(cancelled: true),
-          child: widget.child,
+        return RawGestureDetector(
+          gestures: widget.enabled
+              ? <Type, GestureRecognizerFactory>{
+                  LongPressGestureRecognizer:
+                      GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+                    () => LongPressGestureRecognizer(
+                      duration: SpeedHoldDetector.holdDelay,
+                      debugOwner: this,
+                    ),
+                    (recognizer) {
+                      recognizer
+                        ..onLongPressStart = _onLongPressStart
+                        ..onLongPressMoveUpdate = _onLongPressMove
+                        ..onLongPressEnd = _onLongPressEnd
+                        ..onLongPressCancel = _onLongPressCancel;
+                    },
+                  ),
+                }
+              : const <Type, GestureRecognizerFactory>{},
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: _onPointerDown,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerUp,
+            child: widget.child,
+          ),
         );
       },
     );

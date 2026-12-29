@@ -155,8 +155,7 @@ class _LivePageState extends State<_LivePage> {
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final scheme = ColorScheme.of(context);
 
-    return AweGlassHost(
-      child: Stack(
+    return Stack(
         fit: StackFit.expand,
         children: [
           // 直播画面 + RepaintBoundary
@@ -472,8 +471,7 @@ class _LivePageState extends State<_LivePage> {
           ),
         ),
       ],
-      ),
-    );
+      );
   }
 }
 

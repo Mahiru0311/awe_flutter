@@ -299,8 +299,7 @@ class _ProfileView extends StatelessWidget {
 
     return Surface(
       color: AweColors.page(context),
-      child: AweGlassHost(
-        child: Stack(
+      child: Stack(
           children: [
             Positioned.fill(
               child: ListView(
@@ -479,7 +478,6 @@ class _ProfileView extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }

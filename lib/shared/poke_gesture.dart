@@ -33,6 +33,10 @@ class PokeHeartsController extends ChangeNotifier {
     if (_disposed) return;
     final id = _nextId++;
     final tilt = (_rng.nextDouble() * 44.0) - 22.0; // -22° ~ +22°
+    while (hearts.length >= 8) {
+      final expired = hearts.removeAt(0);
+      _timers.remove(expired.id)?.cancel();
+    }
     hearts.add(
       PokeHeart(
         id: id,
@@ -66,7 +70,7 @@ class PokeHeartsController extends ChangeNotifier {
 
 /// 1:1 复刻 Awe/Shared/Poke.swift 的 PokeRecognizer：
 /// - 使用底层 Listener，永不抢占翻页/横滑手势竞技场
-/// - 头两下要求间隔 < 320ms 且距离 < 60dp
+/// - 头两下要求间隔 < 280ms 且距离 < 60dp
 /// - 进入狂戳状态后，600ms 内任意位置每戳一下都爆出一颗爱心
 /// - isBusy（最后一次戳后 800ms 内）用于通知单击暂停/清屏暂时忽略
 class PokeDetector extends StatefulWidget {
@@ -93,18 +97,20 @@ class PokeDetector extends StatefulWidget {
 
 class _PokeDetectorState extends State<PokeDetector> {
   final Map<int, ({Offset pos, Duration time})> _starts = {};
+  final Set<int> _activePointers = <int>{};
+  final Stopwatch _clock = Stopwatch()..start();
   Offset? _lastPos;
   Duration? _lastTime;
   bool _isPoking = false;
+  bool _multiTouch = false;
   Timer? _singleTapTimer;
+
+  Duration _now() => _clock.elapsed;
 
   bool get _isBusy {
     if (!_isPoking || _lastTime == null) return false;
-    final now = _now();
-    return (now - _lastTime!).inMilliseconds < 800;
+    return (_now() - _lastTime!).inMilliseconds < 800;
   }
-
-  Duration _now() => Duration(microseconds: DateTime.now().microsecondsSinceEpoch);
 
   @override
   void dispose() {
@@ -112,35 +118,58 @@ class _PokeDetectorState extends State<PokeDetector> {
     super.dispose();
   }
 
-  void _onDown(PointerDownEvent e) {
-    _starts[e.pointer] = (pos: e.localPosition, time: _now());
+  void _resetTapSequence() {
+    _singleTapTimer?.cancel();
+    _singleTapTimer = null;
+    _lastPos = null;
+    _lastTime = null;
+    _isPoking = false;
+    _multiTouch = false;
   }
 
-  void _onMove(PointerMoveEvent e) {
-    final s = _starts[e.pointer];
-    if (s != null && (e.localPosition - s.pos).distance > 16) {
-      _singleTapTimer?.cancel();
+  void _onDown(PointerDownEvent event) {
+    if (_activePointers.isNotEmpty) {
+      _multiTouch = true;
+      _resetTapSequence();
+      _multiTouch = true;
+    }
+    _activePointers.add(event.pointer);
+    _starts[event.pointer] = (pos: event.localPosition, time: _now());
+  }
+
+  void _onMove(PointerMoveEvent event) {
+    if (_multiTouch) return;
+    final start = _starts[event.pointer];
+    if (start != null && (event.localPosition - start.pos).distance > 16) {
+      _resetTapSequence();
     }
   }
 
-  void _onUp(PointerUpEvent e) {
-    final s = _starts.remove(e.pointer);
-    if (s == null) return;
+  void _onUp(PointerUpEvent event) {
+    _activePointers.remove(event.pointer);
+    final start = _starts.remove(event.pointer);
+    if (_multiTouch) {
+      if (_activePointers.isEmpty) _resetTapSequence();
+      return;
+    }
+    if (start == null) return;
+
     final now = _now();
-    final dist = (e.localPosition - s.pos).distance;
-    final heldMs = (now - s.time).inMilliseconds;
-    // 只认定轻点（位移 < 16dp 且按住 < 350ms）
-    if (dist >= 16 || heldMs >= 350) return;
+    final distance = (event.localPosition - start.pos).distance;
+    final heldMs = (now - start.time).inMilliseconds;
+    if (distance >= 16 || heldMs >= 350) {
+      _resetTapSequence();
+      return;
+    }
 
-    final prevTime = _lastTime;
-    final prevPos = _lastPos;
+    final previousTime = _lastTime;
+    final previousPosition = _lastPos;
     var triggeredPoke = false;
-
-    if (prevTime != null && prevPos != null) {
-      final gapMs = (now - prevTime).inMilliseconds;
-      final gapDist = (e.localPosition - prevPos).distance;
+    if (previousTime != null && previousPosition != null) {
+      final gapMs = (now - previousTime).inMilliseconds;
+      final gapDistance = (event.localPosition - previousPosition).distance;
       final continuing = _isPoking && gapMs < 600;
-      final starting = gapMs < 320 && gapDist < 60;
+      final starting = gapMs < 280 && gapDistance < 60;
       if (continuing || starting) {
         _isPoking = true;
         triggeredPoke = true;
@@ -149,23 +178,24 @@ class _PokeDetectorState extends State<PokeDetector> {
       }
     }
 
-    _lastPos = e.localPosition;
+    _lastPos = event.localPosition;
     _lastTime = now;
 
     if (triggeredPoke) {
       _singleTapTimer?.cancel();
+      _singleTapTimer = null;
       final allowed = widget.allowPoke?.call() ?? true;
       if (allowed) {
-        widget.controller.pop(e.localPosition);
-        widget.onPoke(e.localPosition);
+        widget.controller.pop(event.localPosition);
+        widget.onPoke(event.localPosition);
       }
       return;
     }
 
-    // 单击延迟 280ms 触发，若期间有第二下则取消（避免点赞时误暂停）
     if (widget.onSingleTap != null && !_isBusy) {
       _singleTapTimer?.cancel();
-      _singleTapTimer = Timer(const Duration(milliseconds: 280), () {
+      _singleTapTimer = Timer(const Duration(milliseconds: 300), () {
+        _singleTapTimer = null;
         if (mounted && !_isBusy) {
           widget.onSingleTap?.call();
         }
@@ -173,8 +203,15 @@ class _PokeDetectorState extends State<PokeDetector> {
     }
   }
 
-  void _onCancel(PointerCancelEvent e) {
-    _starts.remove(e.pointer);
+  void _onCancel(PointerCancelEvent event) {
+    _activePointers.remove(event.pointer);
+    _starts.remove(event.pointer);
+    if (_activePointers.isEmpty) {
+      _resetTapSequence();
+    } else {
+      _resetTapSequence();
+      _multiTouch = true;
+    }
   }
 
   @override

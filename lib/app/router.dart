@@ -123,7 +123,7 @@ class AppRouter extends ChangeNotifier {
   final List<AppRoute> stack = [];
   StreamKind stream = StreamKind.recommended;
   AweAppearance appearance = AweAppearance.system;
-  LiquidGlassQuality? glassQuality = LiquidGlassQuality.ultra;
+  LiquidGlassQuality? glassQuality = LiquidGlassQuality.standard;
   /// 液态玻璃通透度 0.0(最厚) ~ 1.0(最透)，默认 0.5（对应 AweGlassStyle 原始参数）
   double glassTransparency = 0.5;
   bool useFloatingDock = false;
@@ -133,6 +133,8 @@ class AppRouter extends ChangeNotifier {
   /// 对齐 AppFeed.swift:67-73：默认走 Web 推荐流（登录后），失败自动回退匿名 App 推荐流
   FeedSource feedSource = FeedSource.web;
   int lastWatchedIndex = 0;
+  StreamKind lastWatchedStream = StreamKind.recommended;
+  String? lastWatchedPostId;
 
   /// 清晰度偏好（设置页使用）：auto / 标清 / 高清 / 超清
   String clarityPref = 'auto';
@@ -156,11 +158,17 @@ class AppRouter extends ChangeNotifier {
   final Set<String> likedIds = {};
   final Set<String> collectedIds = {};
   final Set<String> followedIds = {};
+  final Map<String, Object> _likePending = {};
+  final Map<String, Object> _collectPending = {};
+  final Map<String, Object> _followPending = {};
+  int _interactionEpoch = 0;
 
   String? notice;
   Timer? _noticeTimer;
   Timer? _saveTimer;
   bool _disposed = false;
+  bool _authTransition = false;
+  int _authEpoch = 0;
   bool _settingsLoaded = false;
 
   List<StreamKind> get shownStreams {
@@ -212,6 +220,7 @@ class AppRouter extends ChangeNotifier {
   }
 
   Future<void> _loadSettings() async {
+    var migrateGlassQuality = false;
     try {
       final file = await _settingsFile();
       if (file == null || !await file.exists()) {
@@ -227,11 +236,15 @@ class AppRouter extends ChangeNotifier {
           orElse: () => appearance,
         );
         final gq = raw['glassQuality'];
+        final glassQualityVersion =
+            (raw['glassQualityVersion'] as num?)?.toInt() ?? 0;
+        migrateGlassQuality = glassQualityVersion < 1;
         glassQuality = switch (gq) {
           'off' => null,
           'standard' => LiquidGlassQuality.standard,
-          'ultra' => LiquidGlassQuality.ultra,
-          _ => glassQuality,
+          'ultra' when glassQualityVersion >= 1 => LiquidGlassQuality.ultra,
+          'ultra' => LiquidGlassQuality.standard,
+          _ => LiquidGlassQuality.standard,
         };
         useFloatingDock = raw['floatingDock'] == true;
         autoPlayNext = raw['autoPlayNext'] == true;
@@ -275,6 +288,7 @@ class AppRouter extends ChangeNotifier {
       _normalizeStreamOrder();
     } finally {
       _settingsLoaded = true;
+      if (migrateGlassQuality) _scheduleSave();
     }
     notifyListeners();
   }
@@ -303,6 +317,7 @@ class AppRouter extends ChangeNotifier {
         'glassQuality': glassQuality == null
             ? 'off'
             : (glassQuality == LiquidGlassQuality.ultra ? 'ultra' : 'standard'),
+        'glassQualityVersion': 1,
         'floatingDock': useFloatingDock,
         'autoPlayNext': autoPlayNext,
         'feedSource': feedSource.name,
@@ -325,68 +340,133 @@ class AppRouter extends ChangeNotifier {
 
   // ===== 登录 / 退出 =====
 
-  Future<void> onLoginSuccess() async {
-    showNotice('登录成功，正在更新推荐流…');
-    await bridge.reload();
-    await bridge.waitReady();
-    await bridge.checkLogin();
-    for (final s in StreamKind.values) {
-      _feeds[s]!.loaded = false;
-      _feeds[s]!.hasMore = true;
-      _feeds[s]!.cursor = '0';
+  void _invalidateFeed(
+    StreamKind kind, {
+    bool clearPosts = false,
+    bool resetPagination = true,
+  }) {
+    final feed = _feeds[kind]!;
+    feed.epoch++;
+    feed.loading = false;
+    feed.loadingMore = false;
+    feed.loaded = false;
+    if (clearPosts) feed.posts = const [];
+    if (resetPagination) {
+      feed.cursor = '0';
+      feed.hasMore = true;
     }
-    await loadRealFeed(notifyOnSuccess: true);
   }
 
-  Future<void> logout() async {
-    await bridge.clearCookiesAndLogout();
+  void _invalidateAllFeeds({bool clearPosts = false}) {
+    for (final kind in StreamKind.values) {
+      _invalidateFeed(kind, clearPosts: clearPosts);
+    }
+  }
+
+  Future<void> onLoginSuccess() async {
+    final authEpoch = ++_authEpoch;
+    _authTransition = true;
+    _interactionEpoch++;
+    _likePending.clear();
+    _collectPending.clear();
+    _followPending.clear();
+    // 登录完成后重新以当前账号服务端数据为准，避免沿用上一个账号的本地关系状态。
     likedIds.clear();
     collectedIds.clear();
     followedIds.clear();
-    for (final s in StreamKind.values) {
-      _feeds[s]!.loaded = false;
-      _feeds[s]!.posts = const [];
-      _feeds[s]!.epoch++;
-    }
-    showNotice('已退出登录');
+    _invalidateAllFeeds();
+    showNotice('登录成功，正在更新推荐流…');
     notifyListeners();
-    await loadRealFeed();
+    try {
+      await bridge.reload();
+      await bridge.waitReady();
+      await bridge.checkLogin();
+      // 登录页面重载期间可能有 UI 触发的预加载，再次作废这些过渡请求。
+      _invalidateAllFeeds();
+    } finally {
+      if (_authEpoch == authEpoch) _authTransition = false;
+    }
+    if (_disposed || _authEpoch != authEpoch) return;
+    await refreshStream(stream, notifyOnSuccess: true);
+  }
+
+  Future<void> logout() async {
+    final authEpoch = ++_authEpoch;
+    _authTransition = true;
+    _interactionEpoch++;
+    _likePending.clear();
+    _collectPending.clear();
+    _followPending.clear();
+    likedIds.clear();
+    collectedIds.clear();
+    followedIds.clear();
+    _invalidateAllFeeds(clearPosts: true);
+    notifyListeners();
+    try {
+      await bridge.clearCookiesAndLogout();
+    } finally {
+      if (_authEpoch == authEpoch) _authTransition = false;
+    }
+    if (_disposed || _authEpoch != authEpoch) return;
+    showNotice('已退出登录');
+    await refreshStream(stream);
   }
 
   // ===== 四条流的数据加载（对应 FeedModel）=====
 
-  /// 按流拉取一批内容
+  /// 按流拉取一页内容。所有分页游标都来自服务端响应或该接口定义的
+  /// refresh_index；本地兜底数据只作为一次性结果，不伪造后续页。
   Future<({List<Post> posts, String cursor, bool hasMore})> _fetchStreamPage(
     StreamKind kind, {
     String cursor = '0',
   }) async {
+    final source = feedSource;
+    final cityCode = nearbyCityCode;
     switch (kind) {
       case StreamKind.recommended:
-        List<Post> fetched = const [];
-        if (feedSource == FeedSource.web && bridge.isReady) {
+        final useAppCursor = cursor.startsWith('app:');
+        final useWebCursor = cursor.startsWith('web:');
+        final isFirstPage = cursor == '0';
+        if (!useAppCursor && (source == FeedSource.web || useWebCursor) && bridge.isReady) {
+          final apiCursor = useWebCursor ? cursor.substring(4) : cursor;
           try {
-            fetched = await bridge.fetchRecommendedFeed();
+            final page = await bridge.fetchRecommendedFeedPage(cursor: apiCursor);
+            if (page.items.isNotEmpty || page.hasMore || !isFirstPage) {
+              return (
+                posts: page.items,
+                cursor: 'web:${page.cursor}',
+                hasMore: page.hasMore,
+              );
+            }
           } catch (_) {
-            fetched = const [];
+            // 只有第一页允许切换数据源；中途失败保留游标，让触底加载可重试。
+            if (!isFirstPage) rethrow;
           }
+        } else if (useWebCursor && !bridge.isReady) {
+          throw StateError('推荐流签名页暂不可用');
         }
-        if (fetched.isEmpty) {
-          try {
-            fetched = await AppFeed.fetchHomeFeed();
-          } catch (_) {
-            fetched = const [];
+
+        final appCursor = useAppCursor ? cursor.substring(4) : '0';
+        try {
+          final page = await AppFeed.fetchHomeFeedPage(cursor: appCursor);
+          if (page.items.isNotEmpty || page.hasMore || !isFirstPage) {
+            return (
+              posts: page.items,
+              cursor: 'app:${page.cursor}',
+              hasMore: page.hasMore,
+            );
           }
+        } catch (_) {
+          // 后续页失败保留原游标，交由 loadMoreFeed 在下次触底时重试。
+          if (!isFirstPage) rethrow;
         }
-        if (fetched.isEmpty) {
-          try {
-            fetched = await AppFeed.fetchRealPosts();
-          } catch (_) {
-            fetched = const [];
-          }
+        try {
+          final fallback = await AppFeed.fetchRealPosts();
+          return (posts: fallback, cursor: cursor, hasMore: false);
+        } catch (_) {
+          return (posts: const <Post>[], cursor: cursor, hasMore: false);
         }
-        return (posts: fetched, cursor: cursor, hasMore: true);
       case StreamKind.following:
-        // 关注流需要登录；未登录时由页面引导登录
         if (!bridge.isLoggedIn) {
           return (posts: const <Post>[], cursor: cursor, hasMore: false);
         }
@@ -394,27 +474,40 @@ class AppRouter extends ChangeNotifier {
           final page = await bridge.fetchFollowingFeed(cursor: cursor);
           return (posts: page.items, cursor: page.cursor, hasMore: page.hasMore);
         } catch (_) {
+          if (cursor != '0') rethrow;
           return (posts: const <Post>[], cursor: cursor, hasMore: false);
         }
       case StreamKind.nearby:
         try {
-          final posts = await AppFeed.fetchNearby(city: nearbyCityCode);
-          if (posts.isNotEmpty) {
-            return (posts: posts, cursor: cursor, hasMore: true);
+          final page = await AppFeed.fetchNearbyPage(
+            city: cityCode,
+            cursor: cursor,
+          );
+          if (page.items.isNotEmpty || page.hasMore || cursor != '0') {
+            return (
+              posts: page.items,
+              cursor: page.cursor,
+              hasMore: page.hasMore,
+            );
           }
-          final fallback = await AppFeed.fetchRealPosts();
-          return (posts: fallback, cursor: cursor, hasMore: true);
+        } catch (_) {
+          // 第一页同城接口失败时才回退一次性内容；后续页保留游标供重试。
+          if (cursor != '0') rethrow;
+        }
+        try {
+          final fallback = await AppFeed.fetchRealPosts(city: cityCode);
+          return (posts: fallback, cursor: cursor, hasMore: false);
         } catch (_) {
           return (posts: const <Post>[], cursor: cursor, hasMore: false);
         }
       case StreamKind.live:
-        // 直播流由直播网格单独展示
         return (posts: const <Post>[], cursor: cursor, hasMore: false);
     }
   }
 
   /// 对齐 FeedModel.loadIfNeeded：只在尚未加载时拉第一页
   Future<void> ensureStreamLoaded(StreamKind kind) async {
+    if (_authTransition || _disposed) return;
     final feed = _feeds[kind]!;
     if (feed.loaded || feed.loading) return;
     await _loadStream(kind);
@@ -433,10 +526,7 @@ class AppRouter extends ChangeNotifier {
     if (nearbyCityCode == code && nearbyCityName == name) return;
     nearbyCityCode = code;
     nearbyCityName = name;
-    final feed = _feeds[StreamKind.nearby]!;
-    feed.loaded = false;
-    feed.posts = const [];
-    feed.epoch++;
+    _invalidateFeed(StreamKind.nearby, clearPosts: true);
     notifyListeners();
     _scheduleSave();
     showNotice('已切换到 $name');
@@ -472,31 +562,57 @@ class AppRouter extends ChangeNotifier {
     bool notifyOnSuccess = false,
     bool force = false,
   }) async {
+    if (_authTransition || _disposed) return;
     final feed = _feeds[kind]!;
-    if (feed.loading) return;
+    if (feed.loading && !force) return;
     if (!force && feed.loaded && feed.posts.isNotEmpty) return;
+
+    // force=true 表示用新请求替换旧请求；epoch 令旧响应失效。
     final epoch = ++feed.epoch;
     feed.loading = true;
+    feed.loadingMore = false;
+    feed.cursor = '0';
+    final requestedCursor = feed.cursor;
     notifyListeners();
     try {
-      final page = await _fetchStreamPage(kind, cursor: '0');
+      final page = await _fetchStreamPage(kind, cursor: requestedCursor);
       if (_disposed || feed.epoch != epoch) return;
+      feed.cursor = page.cursor;
+      feed.hasMore = page.hasMore;
       if (page.posts.isNotEmpty) {
         feed.posts = page.posts;
         feed.loaded = true;
-        feed.hasMore = page.hasMore;
-        feed.cursor = page.cursor;
-        for (final p in page.posts) {
-          if (p.userDigged) likedIds.add(p.id);
-          if (p.isCollected) collectedIds.add(p.id);
+        for (final post in page.posts) {
+          // 刷新回包不能覆盖尚未完成的乐观写操作。
+          if (!_likePending.containsKey(post.id)) {
+            if (post.userDigged) {
+              likedIds.add(post.id);
+            } else {
+              likedIds.remove(post.id);
+            }
+          }
+          if (!_collectPending.containsKey(post.id)) {
+            if (post.isCollected) {
+              collectedIds.add(post.id);
+            } else {
+              collectedIds.remove(post.id);
+            }
+          }
         }
-        if (kind == stream) lastWatchedIndex = 0;
+        if (kind == lastWatchedStream) {
+          if (lastWatchedPostId != null) {
+            final found = page.posts.indexWhere((p) => p.id == lastWatchedPostId);
+            lastWatchedIndex = found >= 0 ? found : 0;
+            if (found < 0) lastWatchedPostId = null;
+          } else {
+            lastWatchedIndex = 0;
+          }
+        }
         if (notifyOnSuccess) {
           showNotice('已加载 ${page.posts.length} 条真实内容');
         }
       } else {
         feed.loaded = true;
-        feed.hasMore = page.hasMore;
         if (feed.posts.isEmpty) feed.posts = const [];
         if (notifyOnSuccess) {
           if (kind == StreamKind.following && !bridge.isLoggedIn) {
@@ -507,7 +623,7 @@ class AppRouter extends ChangeNotifier {
         }
       }
     } catch (e) {
-      if (notifyOnSuccess && !_disposed) {
+      if (notifyOnSuccess && !_disposed && feed.epoch == epoch) {
         showNotice('拉取内容失败：$e');
       }
     } finally {
@@ -520,63 +636,86 @@ class AppRouter extends ChangeNotifier {
 
   /// 触底加载更多（按流独立分页，去重追加）
   Future<void> loadMoreFeed() async {
+    if (_authTransition || _disposed) return;
     final kind = stream;
     final feed = _feeds[kind]!;
     if (feed.loading || feed.loadingMore || !feed.hasMore) return;
     if (kind == StreamKind.live) return;
     if (kind == StreamKind.following && !bridge.isLoggedIn) return;
-    if (kind == StreamKind.nearby && feed.posts.isEmpty) return;
+
     final epoch = feed.epoch;
+    final requestedCursor = feed.cursor;
     feed.loadingMore = true;
+    notifyListeners();
     try {
-      final page = await _fetchStreamPage(kind, cursor: feed.cursor);
+      final page = await _fetchStreamPage(kind, cursor: requestedCursor);
       if (_disposed || feed.epoch != epoch) return;
-      final existing = feed.posts.map((p) => p.id).toSet();
-      final fresh = page.posts.where((p) => existing.add(p.id)).toList();
+
+      final existing = feed.posts.map((post) => post.id).toSet();
+      final fresh = page.posts.where((post) => existing.add(post.id)).toList();
+      final cursorAdvanced = page.cursor != requestedCursor;
+      feed.cursor = page.cursor;
+      // 不允许服务端游标停滞时无限重复请求同一页。
+      feed.hasMore = page.hasMore && cursorAdvanced;
       if (fresh.isNotEmpty) {
         feed.posts = [...feed.posts, ...fresh];
-        feed.cursor = page.cursor;
-        feed.hasMore = page.hasMore;
-        for (final p in fresh) {
-          if (p.userDigged) likedIds.add(p.id);
-          if (p.isCollected) collectedIds.add(p.id);
+        for (final post in fresh) {
+          if (!_likePending.containsKey(post.id)) {
+            if (post.userDigged) {
+              likedIds.add(post.id);
+            } else {
+              likedIds.remove(post.id);
+            }
+          }
+          if (!_collectPending.containsKey(post.id)) {
+            if (post.isCollected) {
+              collectedIds.add(post.id);
+            } else {
+              collectedIds.remove(post.id);
+            }
+          }
         }
-        notifyListeners();
-      } else if (!page.hasMore) {
-        feed.hasMore = false;
       }
+      if (fresh.isNotEmpty || !feed.hasMore) notifyListeners();
     } catch (_) {
-      // 静默失败，下次滑到末尾会再次尝试
+      // 保留游标和 hasMore，允许下次触底重试。
     } finally {
-      feed.loadingMore = false;
+      if (!_disposed && feed.epoch == epoch) {
+        feed.loadingMore = false;
+        notifyListeners();
+      }
     }
   }
 
   // ===== 点赞 / 收藏 / 关注 =====
 
-  /// 真点赞 / 取消点赞（乐观更新 + 真实 API 回执校验 + 失败回滚 + 未登录跳登录页）
+  /// 真点赞 / 取消点赞。单个作品同一时刻只允许一个写请求，避免回执乱序。
   Future<void> toggleLike(Post post) async {
+    if (_authTransition || _disposed) return;
     if (!isLoggedIn) {
       showNotice('请先登录抖音');
       open(AppRoute.login);
       return;
     }
+    if (_likePending.containsKey(post.id)) return;
     final willLike = !likedIds.contains(post.id);
+    final token = Object();
+    final actionEpoch = _interactionEpoch;
+    if (post.isReal) _likePending[post.id] = token;
     if (willLike) {
       likedIds.add(post.id);
     } else {
       likedIds.remove(post.id);
     }
     notifyListeners();
-
-    if (!post.isReal) return;
-
+    if (!post.isReal || _disposed || actionEpoch != _interactionEpoch) return;
     try {
       final result = await bridge.digg(
         post.id,
         like: willLike,
         itemType: post.diggItemType,
       );
+      if (_disposed || actionEpoch != _interactionEpoch) return;
       if (result.needsLogin) {
         _revertLike(post.id, willLike);
         showNotice('请先登录抖音');
@@ -586,8 +725,14 @@ class AppRouter extends ChangeNotifier {
         showNotice(result.message.isEmpty ? '点赞失败' : result.message);
       }
     } catch (e) {
-      _revertLike(post.id, willLike);
-      showNotice('点赞失败：$e');
+      if (!_disposed && actionEpoch == _interactionEpoch) {
+        _revertLike(post.id, willLike);
+        showNotice('点赞失败：$e');
+      }
+    } finally {
+      if (identical(_likePending[post.id], token)) {
+        _likePending.remove(post.id);
+      }
     }
   }
 
@@ -600,25 +745,29 @@ class AppRouter extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 真收藏 / 取消收藏
+  /// 真收藏 / 取消收藏。
   Future<void> toggleCollect(Post post) async {
+    if (_authTransition || _disposed) return;
     if (!isLoggedIn) {
       showNotice('请先登录抖音');
       open(AppRoute.login);
       return;
     }
+    if (_collectPending.containsKey(post.id)) return;
     final willAdd = !collectedIds.contains(post.id);
+    final token = Object();
+    final actionEpoch = _interactionEpoch;
+    if (post.isReal) _collectPending[post.id] = token;
     if (willAdd) {
       collectedIds.add(post.id);
     } else {
       collectedIds.remove(post.id);
     }
     notifyListeners();
-
-    if (!post.isReal) return;
-
+    if (!post.isReal || _disposed || actionEpoch != _interactionEpoch) return;
     try {
       final result = await bridge.collect(post.id, add: willAdd);
+      if (_disposed || actionEpoch != _interactionEpoch) return;
       if (result.needsLogin) {
         _revertCollect(post.id, willAdd);
         showNotice('请先登录抖音');
@@ -628,8 +777,14 @@ class AppRouter extends ChangeNotifier {
         showNotice(result.message.isEmpty ? '收藏失败' : result.message);
       }
     } catch (e) {
-      _revertCollect(post.id, willAdd);
-      showNotice('收藏失败：$e');
+      if (!_disposed && actionEpoch == _interactionEpoch) {
+        _revertCollect(post.id, willAdd);
+        showNotice('收藏失败：$e');
+      }
+    } finally {
+      if (identical(_collectPending[post.id], token)) {
+        _collectPending.remove(post.id);
+      }
     }
   }
 
@@ -642,29 +797,35 @@ class AppRouter extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 真关注 / 取消关注
+  /// 真关注 / 取消关注。必须先验证 UID，再更新本地乐观状态。
   Future<void> toggleFollow(Author author) async {
+    if (_authTransition || _disposed) return;
     if (!isLoggedIn) {
       showNotice('请先登录抖音');
       open(AppRoute.login);
       return;
     }
+    final uid = author.uid;
+    if (uid == null || uid.isEmpty) {
+      showNotice('缺少用户信息，无法关注');
+      return;
+    }
+    if (_followPending.containsKey(author.id)) return;
+
     final willFollow = !followedIds.contains(author.id);
+    final token = Object();
+    final actionEpoch = _interactionEpoch;
+    _followPending[author.id] = token;
     if (willFollow) {
       followedIds.add(author.id);
     } else {
       followedIds.remove(author.id);
     }
     notifyListeners();
-
-    final uid = author.uid;
-    if (uid == null || uid.isEmpty) {
-      showNotice('缺少用户信息，无法关注');
-      return;
-    }
-
+    if (_disposed || actionEpoch != _interactionEpoch) return;
     try {
       final result = await bridge.followUser(uid, follow: willFollow);
+      if (_disposed || actionEpoch != _interactionEpoch) return;
       if (result.needsLogin) {
         _revertFollow(author.id, willFollow);
         showNotice('请先登录抖音');
@@ -674,8 +835,14 @@ class AppRouter extends ChangeNotifier {
         showNotice(result.message.isEmpty ? '操作失败' : result.message);
       }
     } catch (e) {
-      _revertFollow(author.id, willFollow);
-      showNotice('关注失败：$e');
+      if (!_disposed && actionEpoch == _interactionEpoch) {
+        _revertFollow(author.id, willFollow);
+        showNotice('关注失败：$e');
+      }
+    } finally {
+      if (identical(_followPending[author.id], token)) {
+        _followPending.remove(author.id);
+      }
     }
   }
 
@@ -690,6 +857,7 @@ class AppRouter extends ChangeNotifier {
 
   /// 不感兴趣
   Future<void> dislikePost(Post post) async {
+    if (_authTransition || _disposed) return;
     if (!post.isReal) {
       showNotice('将减少推荐此类内容');
       return;
@@ -753,7 +921,6 @@ class AppRouter extends ChangeNotifier {
       // 在外层页面（墙/播放页）由调用方决定；这里允许切换，页面自行渲染占位
     }
     stream = next;
-    lastWatchedIndex = 0;
     notifyListeners();
     ensureStreamLoaded(next);
   }
@@ -785,8 +952,10 @@ class AppRouter extends ChangeNotifier {
     _scheduleSave();
   }
 
-  void setResumeIndex(int index) {
+  void setResumeIndex(int index, {StreamKind? stream, String? postId}) {
     lastWatchedIndex = index;
+    if (stream != null) lastWatchedStream = stream;
+    if (postId != null) lastWatchedPostId = postId;
     showResumePill = true;
     notifyListeners();
   }
@@ -794,10 +963,10 @@ class AppRouter extends ChangeNotifier {
   void setFeedSource(FeedSource next) {
     if (feedSource == next) return;
     feedSource = next;
+    _invalidateFeed(StreamKind.recommended, clearPosts: true);
     notifyListeners();
     _scheduleSave();
-    _feeds[StreamKind.recommended]!.loaded = false;
-    loadRealFeed(notifyOnSuccess: true);
+    refreshStream(StreamKind.recommended, notifyOnSuccess: true);
   }
 
   void setAutoPlayNext(bool value) {
@@ -872,6 +1041,11 @@ class AppRouter extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _authEpoch++;
+    _interactionEpoch++;
+    _likePending.clear();
+    _collectPending.clear();
+    _followPending.clear();
     _noticeTimer?.cancel();
     _saveTimer?.cancel();
     bridge.removeListener(_onBridgeChanged);

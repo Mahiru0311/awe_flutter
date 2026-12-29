@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import 'dart:async';
-
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -46,14 +45,15 @@ class DanmakuLayer extends StatefulWidget {
   State<DanmakuLayer> createState() => _DanmakuLayerState();
 }
 
-class _DanmakuLayerState extends State<DanmakuLayer> {
-  // 用 30fps 定时器而不是 vsync Ticker：120Hz 屏幕下逐 vsync 重绘画布会强制
-  // 整场重新合成（实测 raf 线程 CPU 飙高、发热）；视频本身多为 30fps，弹幕
-  // 30fps 平移观感一致，同时把液态玻璃捕获/整页合成从 120 次/秒降到 ~30 次/秒。
-  static const Duration _frameInterval = Duration(milliseconds: 33);
-  Timer? _timer;
-  final Stopwatch _watch = Stopwatch();
-  double _lastElapsedSec = 0;
+class _DanmakuLayerState extends State<DanmakuLayer>
+    with SingleTickerProviderStateMixin {
+  // 使用与屏幕刷新率对齐的 vsync Ticker（消除 Timer.periodic 拍频导致的“一卡一卡”）；
+  // 在 120Hz 屏上按最小 ~15ms 间隔节流到稳定 60fps，并直接通过 CustomPainter.repaint
+  // 驱动局部重绘，零 Widget 重建、零额外对象分配。
+  static const int _minFrameUs = 15000;
+  late final Ticker _ticker;
+  int _lastTickUs = -1;
+  int _lastEmitUs = -1;
   final ValueNotifier<double> _clock = ValueNotifier(0);
   double _virtualSec = 0;
   double _lastParentSec = 0;
@@ -62,6 +62,7 @@ class _DanmakuLayerState extends State<DanmakuLayer> {
   @override
   void initState() {
     super.initState();
+    _ticker = createTicker(_onTick);
     _virtualSec = widget.positionSec;
     _lastParentSec = widget.positionSec;
     _clock.value = _virtualSec;
@@ -72,19 +73,19 @@ class _DanmakuLayerState extends State<DanmakuLayer> {
   void didUpdateWidget(DanmakuLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     // 与视频进度对齐：拖进度、切作品、回退时以视频为准
-    if ((widget.positionSec - _lastParentSec).abs() > 0.45 ||
-        widget.items != oldWidget.items) {
+    final jumped = (widget.positionSec - _lastParentSec).abs() > 0.45 ||
+        widget.items != oldWidget.items;
+    if (jumped) {
       _virtualSec = widget.positionSec;
+      _clock.value = _virtualSec;
     }
     _lastParentSec = widget.positionSec;
-    _clock.value = _virtualSec;
     _syncRunning();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
-    _timer = null;
+    _ticker.dispose();
     _schedule?.dispose();
     _clock.dispose();
     super.dispose();
@@ -92,27 +93,30 @@ class _DanmakuLayerState extends State<DanmakuLayer> {
 
   void _syncRunning() {
     final shouldRun = widget.enabled && widget.playing && widget.items.isNotEmpty;
-    if (shouldRun && _timer == null) {
-      _lastElapsedSec = 0;
-      _watch
-        ..reset()
-        ..start();
-      _timer = Timer.periodic(_frameInterval, (_) => _onTick());
-    } else if (!shouldRun && _timer != null) {
-      _timer?.cancel();
-      _timer = null;
-      _watch.stop();
+    if (shouldRun && !_ticker.isActive) {
+      _lastTickUs = -1;
+      _lastEmitUs = -1;
+      _ticker.start();
+    } else if (!shouldRun && _ticker.isActive) {
+      _ticker.stop();
     }
   }
 
-  void _onTick() {
+  void _onTick(Duration elapsed) {
     if (!mounted) return;
-    final now = _watch.elapsedMicroseconds / 1000000.0;
-    final dt = _lastElapsedSec == 0 ? 0.0 : now - _lastElapsedSec;
-    _lastElapsedSec = now;
-    _virtualSec += dt * widget.speed.clamp(0.25, 3.0);
-    // 只驱动画布重绘，不重建任何 Widget（弹幕再多也不拖累播放页）
-    _clock.value = _virtualSec;
+    final nowUs = elapsed.inMicroseconds;
+    if (_lastTickUs < 0) {
+      _lastTickUs = nowUs;
+      _lastEmitUs = nowUs;
+      return;
+    }
+    final dtSec = ((nowUs - _lastTickUs) / 1000000.0).clamp(0.0, 0.1);
+    _lastTickUs = nowUs;
+    _virtualSec += dtSec * widget.speed.clamp(0.25, 3.0);
+    if (nowUs - _lastEmitUs >= _minFrameUs) {
+      _lastEmitUs = nowUs;
+      _clock.value = _virtualSec;
+    }
   }
 
   _DanmakuSchedule _scheduleFor({
@@ -167,18 +171,13 @@ class _DanmakuLayerState extends State<DanmakuLayer> {
                 lanes: lanes,
                 laneH: laneH,
               );
-              return ValueListenableBuilder<double>(
-                valueListenable: _clock,
-                builder: (context, now, _) {
-                  return CustomPaint(
-                    size: Size(w, h),
-                    painter: _DanmakuPainter(
-                      schedule: schedule,
-                      now: now,
-                      width: w,
-                    ),
-                  );
-                },
+              return CustomPaint(
+                size: Size(w, h),
+                painter: _DanmakuPainter(
+                  schedule: schedule,
+                  clock: _clock,
+                  width: w,
+                ),
               );
             },
           ),
@@ -296,7 +295,7 @@ class _DanmakuSchedule {
             fontSize: 15,
             fontWeight: FontWeight.w600,
             height: 1.2,
-            shadows: const [Shadow(color: Color(0xAA000000), blurRadius: 3)],
+            shadows: const [Shadow(color: Color(0x99000000), offset: Offset(0, 1))],
           ),
         ),
         maxLines: 1,
@@ -350,22 +349,24 @@ class _DanmakuSchedule {
 class _DanmakuPainter extends CustomPainter {
   _DanmakuPainter({
     required this.schedule,
-    required this.now,
+    required this.clock,
     required this.width,
-  });
+  }) : super(repaint: clock);
 
   final _DanmakuSchedule schedule;
-  final double now;
+  final ValueNotifier<double> clock;
   final double width;
 
   @override
   void paint(Canvas canvas, Size size) {
     const travel = DanmakuLayer.travelSec;
+    final now = clock.value;
     final top = schedule.top;
     final laneH = schedule.laneH;
     for (final run in schedule.runs) {
       final elapsed = now - run.item.offsetSec;
-      if (elapsed < 0 || elapsed > travel) continue;
+      if (elapsed < 0) break; // runs 已按 offsetSec 升序排列，提前退出
+      if (elapsed > travel) continue;
       final p = elapsed / travel;
       final x = width - (width + run.width + 24) * p;
       final y = top + run.lane * laneH;
@@ -375,7 +376,7 @@ class _DanmakuPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DanmakuPainter old) =>
-      old.now != now || old.schedule != schedule || old.width != width;
+      old.schedule != schedule || old.width != width || old.clock != clock;
 }
 
 /// 写弹幕输入条（对应 iOS DanmakuBar.swift）：

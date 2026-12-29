@@ -347,8 +347,7 @@ class _ListenScreenState extends State<ListenScreen>
       data: AweTheme.dark(),
       child: Surface(
         color: AweColors.pageDark,
-        child: AweGlassHost(
-          child: Stack(
+        child: Stack(
             fit: StackFit.expand,
             children: [
               // 深色环境渐变背景
@@ -659,7 +658,6 @@ class _ListenScreenState extends State<ListenScreen>
               ),
             ],
           ),
-        ),
       ),
     );
   }

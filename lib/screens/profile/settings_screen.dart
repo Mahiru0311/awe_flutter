@@ -105,8 +105,7 @@ class SettingsScreen extends StatelessWidget {
       ),
       child: Surface(
       color: AweColors.grouped(context),
-      child: AweGlassHost(
-        child: Stack(
+      child: Stack(
           children: [
             Positioned.fill(
               child: ListView(
@@ -578,7 +577,6 @@ class SettingsScreen extends StatelessWidget {
             ),
           ],
         ),
-      ),
       ),
     );
   }

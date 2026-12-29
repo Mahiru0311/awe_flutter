@@ -113,8 +113,10 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
       _snapCtrl.value = 1.0;
       _openCtrl.forward(from: 0.0);
     } else if (!widget.visible && oldWidget.visible) {
-      // 拖到一半松手关闭时，从当前高度继续收回去，避免先跳回 62% 再缩
+      // 拖到一半松手关闭时，从当前高度继续收回去，同时清零上拉进度防止关闭后弹回半屏
+      _pull = 0;
       _openFrom = 0;
+      _snapCtrl.stop();
       final dragging = _dragFraction;
       if (dragging != null) {
         _targetFraction = dragging;
@@ -123,7 +125,11 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
         _snapCtrl.value = 1.0;
       }
       _dragFraction = null;
-      _openCtrl.reverse();
+      if (_openCtrl.value > 0.001) {
+        _openCtrl.reverse();
+      } else {
+        _openCtrl.value = 0.0;
+      }
     }
   }
 
@@ -174,6 +180,7 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
     final f = _currentFraction();
     if (v > 650 || f < 0.42) {
       HapticFeedback.lightImpact();
+      _snapCtrl.stop();
       widget.onClose();
     } else if (v < -500 || f > 0.76) {
       HapticFeedback.selectionClick();
@@ -220,7 +227,8 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
         final rawT = _openCtrl.value;
         final dragging = !widget.visible &&
             _openCtrl.status == AnimationStatus.dismissed &&
-            _pull > 0.001;
+            (widget.pull?.value ?? 0) > 0.02 &&
+            _pull > 0.02;
         if (rawT <= 0.001 && !widget.visible && !dragging) {
           return const SizedBox.shrink();
         }
@@ -1544,7 +1552,7 @@ class _CommentInputBarState extends State<_CommentInputBar> {
   Widget build(BuildContext context) {
     final router = RouterScope.of(context);
     final darkScheme = ColorScheme.of(context);
-    final pillStyle = AweGlassStyle.pill(darkScheme);
+    final pillStyle = AweGlassStyle.regular(darkScheme);
     final hasText = _ctrl.text.trim().isNotEmpty;
     final loggedIn = router.isLoggedIn;
 

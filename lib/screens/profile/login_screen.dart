@@ -102,8 +102,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
     return Surface(
       color: AweColors.page(context),
-      child: AweGlassHost(
-        child: Stack(
+      child: Stack(
           children: [
             Positioned.fill(
               top: topPad + 60,
@@ -183,7 +182,6 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ],
         ),
-      ),
     );
   }
 }

@@ -10,7 +10,7 @@ import '../../shared/card_wall.dart';
 import '../../shared/glass_surface.dart';
 import '../../shared/stream_tabs.dart';
 import '../../theme/palette.dart';
-import '../live/live_room_screen.dart';
+import '../live/live_room_screen.dart' show demoLiveRooms;
 import '../watch/watch_screen.dart';
 
 /// 1:1 复刻 Awe/Wall/WallScreen.swift + FlClash profiles/add.dart：
@@ -94,8 +94,7 @@ class _WallScreenState extends State<WallScreen> {
 
     return Surface(
       color: AweColors.page(context),
-      child: AweGlassHost(
-        child: Stack(
+      child: Stack(
           children: [
             // 多面墙横向分页（每面墙独立滚动 + 独立数据 + 懒加载瀑布流）
             Positioned.fill(
@@ -198,7 +197,6 @@ class _WallScreenState extends State<WallScreen> {
 
           ],
         ),
-      ),
     );
   }
 
@@ -353,7 +351,7 @@ class _StreamWallState extends State<_StreamWall> {
               posts: posts,
               onBeforeOpen: (i) {
                 if (router.stream != widget.kind) router.setStream(widget.kind);
-                router.setResumeIndex(i);
+                router.setResumeIndex(i, stream: widget.kind, postId: posts[i].id);
               },
             ),
     );
@@ -734,12 +732,16 @@ class _ResumePill extends StatelessWidget {
   Widget build(BuildContext context) {
     final router = RouterScope.of(context);
     final scheme = ColorScheme.of(context);
-    final current = router.postsOf(router.stream);
+    final savedStreamPosts = router.postsOf(router.lastWatchedStream);
     final recommended = router.postsOf(StreamKind.recommended);
-    final all = current.isNotEmpty
-        ? current
+    final all = savedStreamPosts.isNotEmpty
+        ? savedStreamPosts
         : (recommended.isNotEmpty ? recommended : demoPosts);
-    final resumeIndex = router.lastWatchedIndex.clamp(0, all.length - 1);
+    final idMatch = router.lastWatchedPostId != null
+        ? all.indexWhere((p) => p.id == router.lastWatchedPostId)
+        : -1;
+    final resumeIndex =
+        idMatch >= 0 ? idMatch : router.lastWatchedIndex.clamp(0, all.length - 1);
     final post = all[resumeIndex];
 
     return AweGlassFade(

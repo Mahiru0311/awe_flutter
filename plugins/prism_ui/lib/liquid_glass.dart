@@ -1,10 +1,8 @@
-import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/color.dart';
 import 'package:prism_ui/common_button.dart';
@@ -56,53 +54,6 @@ final _noGoo = List<double>.unmodifiable(
 
 /// How much of iOS's glass the panes draw (.agents/architecture.md).
 enum LiquidGlassQuality { standard, ultra }
-
-/// Multipliers over every pane's tint, haze and contrast, for hosts that let
-/// people drag how clear the glass is. Each factor leaves the styles as they
-/// are written at 1.
-class LiquidGlassTuning {
-  LiquidGlassTuning._();
-
-  static final LiquidGlassTuning instance = LiquidGlassTuning._();
-
-  double _tint = 1;
-  double _haze = 1;
-  double _contrast = 1;
-  int _revision = 0;
-
-  /// Read by hosts so a change repaints the panes below them.
-  int get revision => _revision;
-
-  double get tint => _tint;
-  double get haze => _haze;
-  double get contrast => _contrast;
-
-  void configure({double? tint, double? haze, double? contrast}) {
-    final nextTint = (tint ?? _tint).clamp(0.0, 2.0);
-    final nextHaze = (haze ?? _haze).clamp(0.0, 2.0);
-    final nextContrast = (contrast ?? _contrast).clamp(0.0, 2.0);
-    if (nextTint == _tint && nextHaze == _haze && nextContrast == _contrast) {
-      return;
-    }
-    _tint = nextTint;
-    _haze = nextHaze;
-    _contrast = nextContrast;
-    _revision++;
-  }
-
-  LiquidGlassStyle apply(LiquidGlassStyle style) {
-    if (_tint == 1 && _haze == 1 && _contrast == 1) {
-      return style;
-    }
-    return style.copyWith(
-      tint: style.tint.withValues(
-        alpha: (style.tint.a * _tint).clamp(0.0, 1.0),
-      ),
-      contrast: style.contrast * _contrast,
-      haze: style.haze * _haze,
-    );
-  }
-}
 
 /// Whether the navigation dock and the buttons of a page's bar are glass.
 class LiquidGlassScope extends InheritedWidget {
@@ -1438,115 +1389,16 @@ abstract final class _GlassProgram {
 class _LiquidGlassLayer extends Layer {
   static int _skipped = 0;
 
-  /// Bumped whenever anything this pane draws changes, so its host can skip
-  /// capturing again on frames that only touched content it cannot read.
-  int _revision = 0;
-
-  void _changed() {
-    _revision++;
-    markNeedsAddToScene();
-  }
-
-  ui.FragmentProgram? _program;
-  ui.FragmentProgram? get program => _program;
-  set program(ui.FragmentProgram? value) {
-    if (value == _program) {
-      return;
-    }
-    _program = value;
-    _changed();
-  }
-
-  Rect _rect = Rect.zero;
-  Rect get rect => _rect;
-  set rect(Rect value) {
-    if (value == _rect) {
-      return;
-    }
-    _rect = value;
-    _changed();
-  }
-
-  _PlacedShape? _shape;
-  _PlacedShape get shape => _shape!;
-  set shape(_PlacedShape value) {
-    if (_shape == value) {
-      return;
-    }
-    _shape = value;
-    _changed();
-  }
-
-  LiquidGlassStyle _style = const LiquidGlassStyle(tint: Colors.transparent);
-  LiquidGlassStyle get style => LiquidGlassTuning.instance.apply(_style);
-  set style(LiquidGlassStyle value) {
-    if (value == _style) {
-      return;
-    }
-    _style = value;
-    _changed();
-  }
-
-  LiquidGlassGlow _glow = LiquidGlassGlow.none;
-  LiquidGlassGlow get glow => _glow;
-  set glow(LiquidGlassGlow value) {
-    if (value == _glow) {
-      return;
-    }
-    _glow = value;
-    _changed();
-  }
-
-  Rect? _holdRect;
-  Rect? get hold => _holdRect;
-  set hold(Rect? value) {
-    if (value == _holdRect) {
-      return;
-    }
-    _holdRect = value;
-    _changed();
-  }
-
-  double? _holdFrost;
-  double? get holdFrost => _holdFrost;
-  set holdFrost(double? value) {
-    if (value == _holdFrost) {
-      return;
-    }
-    _holdFrost = value;
-    _changed();
-  }
-
-  bool _steadyFrost = false;
-  bool get steadyFrost => _steadyFrost;
-  set steadyFrost(bool value) {
-    if (value == _steadyFrost) {
-      return;
-    }
-    _steadyFrost = value;
-    _changed();
-  }
-
-  Object? _group;
-  Object? get group => _group;
-  set group(Object? value) {
-    if (identical(value, _group)) {
-      return;
-    }
-    _group = value;
-    _changed();
-  }
-
-  double _fade = 1;
-  double get fade => _fade;
-  set fade(double value) {
-    if (value == _fade) {
-      return;
-    }
-    _fade = value;
-    _changed();
-  }
-
+  ui.FragmentProgram? program;
+  Rect rect = Rect.zero;
+  late _PlacedShape shape;
+  LiquidGlassStyle style = const LiquidGlassStyle(tint: Colors.transparent);
+  LiquidGlassGlow glow = LiquidGlassGlow.none;
+  Rect? hold;
+  double? holdFrost;
+  bool steadyFrost = false;
+  Object? group;
+  double fade = 1;
   _Placement? _held;
   _Placement? _heldHaze;
 
@@ -1559,6 +1411,9 @@ class _LiquidGlassLayer extends Layer {
   _LookInput? _lookKey;
   List<double>? _lookCache;
   Object? _captureInputKey;
+
+  @override
+  bool get alwaysNeedsAddToScene => true;
 
   @override
   void dispose() {
@@ -1675,7 +1530,6 @@ class _LiquidGlassLayer extends Layer {
     }
     _hold(recorder.endRecording());
     _captureInputKey = inputKey;
-    markNeedsAddToScene();
   }
 
   /// Frosts the pane, without bending it, from the part of [atlas] behind it,
@@ -1727,7 +1581,6 @@ class _LiquidGlassLayer extends Layer {
   void _captureNothing(int pass) {
     _capturedPass = pass;
     _dropCaptured();
-    markNeedsAddToScene();
   }
 
   // The shader samples the last atlas set on it until it is disposed.

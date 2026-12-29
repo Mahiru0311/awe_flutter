@@ -265,6 +265,8 @@ class _WatchScreenState extends State<WatchScreen>
       _zoomed = false;
       _zoomState.value = (scale: 1.0, offset: Offset.zero);
       _showsPanel = false;
+      _panelPull.value = 0;
+      _bottomDragAccum = 0;
       _toolsOpen = false;
       _writes = false;
       _readsAll = false;
@@ -392,6 +394,8 @@ class _WatchScreenState extends State<WatchScreen>
     setState(() {
       _danmakuOn = true;
       _showsPanel = false;
+      _panelPull.value = 0;
+      _bottomDragAccum = 0;
       _writes = true;
       _clean = false;
       _zoomed = false;
@@ -533,6 +537,8 @@ class _WatchScreenState extends State<WatchScreen>
       return;
     }
     if (_showsPanel) {
+      _panelPull.value = 0;
+      _bottomDragAccum = 0;
       setState(() => _showsPanel = false);
       return;
     }
@@ -758,7 +764,7 @@ class _WatchScreenState extends State<WatchScreen>
         data: AweTheme.dark(),
         child: Surface(
           color: AweColors.pageDark,
-          child: AweGlassHost(child: _EmptyFeed(router: router)),
+          child: _EmptyFeed(router: router),
         ),
       );
     }
@@ -849,6 +855,8 @@ class _WatchScreenState extends State<WatchScreen>
         } else if (_theater) {
           _leaveTheater();
         } else if (_showsPanel) {
+          _panelPull.value = 0;
+          _bottomDragAccum = 0;
           setState(() => _showsPanel = false);
         } else if (_writes) {
           setState(() => _writes = false);
@@ -864,8 +872,7 @@ class _WatchScreenState extends State<WatchScreen>
         data: AweTheme.dark(),
         child: Surface(
           color: AweColors.pageDark,
-          child: AweGlassHost(
-            child: Stack(
+          child: Stack(
               children: [
                 // 1) 视频画布 + 非阻塞狂戳点赞 + 长按倍速/轮盘
                 Positioned.fill(
@@ -884,6 +891,7 @@ class _WatchScreenState extends State<WatchScreen>
                       onWheelBegan: _wheelBegan,
                       onWheelMoved: _wheelMoved,
                       onWheelEnded: _wheelEnded,
+                      onWheelCancelled: _cancelWheel,
                       child: PokeDetector(
                         controller: _hearts,
                         allowPoke: _allowPoke,
@@ -969,7 +977,13 @@ class _WatchScreenState extends State<WatchScreen>
                                   _progressState.value = (progress: 0.0, duration: 0);
                                   _playing = true;
                                 });
-                                router.setResumeIndex(idx);
+                                if (widget.overridePosts == null) {
+                                  router.setResumeIndex(
+                                    idx,
+                                    stream: router.stream,
+                                    postId: nextPost.id,
+                                  );
+                                }
                                 _ensureDanmaku(nextPost);
                                 _syncOrientationAllowance();
                                 if (_theater && !_isWideVideo(nextPost)) {
@@ -995,7 +1009,13 @@ class _WatchScreenState extends State<WatchScreen>
                                   muted: _muted,
                                   videoUrlOverride:
                                       itemQuality?.url,
-                                  preload: idx == cur + 1,
+                                  preload: idx == cur - 1 || idx == cur + 1,
+                                  pauseCapture: router.glassQuality == null ||
+                                      _clean ||
+                                      _showsPanel ||
+                                      _toolsOpen ||
+                                      _qualityOpen ||
+                                      _wheelCenter != null,
                                   galleryJumpVersion:
                                       isCurrent ? _galleryJumpVersion : 0,
                                   galleryJumpIndex:
@@ -1116,8 +1136,7 @@ class _WatchScreenState extends State<WatchScreen>
                 // 3) 工具条打开时的点击外部收起遮罩
                 if (_toolsOpen && !_clean && !_showsPanel && !_theater)
                   Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
+                    child: PressRegion(
                       onTap: () {
                         setState(() {
                           _toolsOpen = false;
@@ -1199,11 +1218,9 @@ class _WatchScreenState extends State<WatchScreen>
                                 if (!_clean && post.words.isNotEmpty)
                                   Padding(
                                     padding: const EdgeInsets.fromLTRB(4, 0, 68, 12),
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.translucent,
+                                    child: PressRegion(
                                       onTap: () {
                                         setState(() => _readsAll = !_readsAll);
-                                        // 吃掉单击，避免同时触发暂停
                                       },
                                       child: AnimatedSize(
                                         duration: const Duration(milliseconds: 220),
@@ -1372,12 +1389,12 @@ class _WatchScreenState extends State<WatchScreen>
                       onClose: () => setState(() {
                         _showsPanel = false;
                         _panelPull.value = 0;
+                        _bottomDragAccum = 0;
                       }),
                     ),
                   ),
               ],
             ),
-          ),
         ),
       ),
     );
@@ -1697,6 +1714,7 @@ class _VideoCanvas extends StatelessWidget {
     this.seekTarget,
     this.videoUrlOverride,
     this.preload = false,
+    this.pauseCapture = false,
     this.zoom,
     this.onProgress,
     this.onEnded,
@@ -1716,6 +1734,7 @@ class _VideoCanvas extends StatelessWidget {
   final double? seekTarget;
   final String? videoUrlOverride;
   final bool preload;
+  final bool pauseCapture;
   final ValueListenable<({double scale, Offset offset})>? zoom;
   final void Function(double progress, int durationSeconds)? onProgress;
   final VoidCallback? onEnded;
@@ -1761,6 +1780,7 @@ class _VideoCanvas extends StatelessWidget {
             seekTarget: seekTarget,
             videoUrlOverride: videoUrlOverride,
             preload: preload,
+            pauseCapture: pauseCapture,
             onProgress: onProgress,
             onEnded: onEnded,
           ),

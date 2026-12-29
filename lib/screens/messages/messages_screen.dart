@@ -78,8 +78,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
     return Surface(
       color: AweColors.page(context),
-      child: AweGlassHost(
-        child: Stack(
+      child: Stack(
           children: [
             Positioned.fill(
               child: ListView.builder(
@@ -219,7 +218,6 @@ class _MessagesScreenState extends State<MessagesScreen> {
             ),
           ],
         ),
-      ),
     );
   }
 }
@@ -284,8 +282,7 @@ class _ChatScreenState extends State<ChatScreen> {
       data: AweTheme.dark(),
       child: Surface(
         color: AweColors.pageDark,
-        child: AweGlassHost(
-          child: Stack(
+        child: Stack(
             children: [
               Positioned.fill(
                 child: Padding(
@@ -439,7 +436,6 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ],
           ),
-        ),
       ),
     );
   }

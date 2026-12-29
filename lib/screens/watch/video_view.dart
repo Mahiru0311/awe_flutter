@@ -23,6 +23,7 @@ class AweVideoView extends StatefulWidget {
     required this.playbackSpeed,
     required this.isActive,
     this.preload = false,
+    this.pauseCapture = false,
     this.muted = false,
     this.seekVersion = 0,
     this.seekTarget,
@@ -38,6 +39,9 @@ class AweVideoView extends StatefulWidget {
 
   /// 下一张预加载：提前 initialize，不播放；离当前页超过一张即释放
   final bool preload;
+
+  /// 打开评论区 / 工具条 / 清晰度 / 轮盘等玻璃动画期间暂停背景板抓帧
+  final bool pauseCapture;
   final bool muted;
   final int seekVersion;
   final double? seekTarget;
@@ -54,21 +58,25 @@ class AweVideoView extends StatefulWidget {
 class _AweVideoViewState extends State<AweVideoView>
     with AutomaticKeepAliveClientMixin {
   VideoPlayerController? _controller;
+  Future<void> _controllerDisposal = Future<void>.value();
+  int _controllerEpoch = 0;
   bool _initialized = false;
+  bool _hasFirstFrame = false;
   bool _failed = false;
   double _lastReportedProgress = -1;
   int _lastReportedMs = -1000;
   bool _endedFired = false;
 
-  /// 实时背景板：把正在播放的视频帧缩成 ~128px 宽的小图，垫在真实视频层之下。
+  /// 实时背景板：把正在播放的视频帧缩成约 48 个物理像素宽的小图，垫在真实视频层之下。
   /// prism 的液态玻璃宿主无法直接采样 Android 视频纹理（TextureLayer），
-  /// 通过这张每 100ms 更新的小图喂给它，玻璃就能实时折射/模糊视频里的颜色，
+  /// 通过这张每 80ms 更新的小图喂给它，玻璃就能实时折射/模糊视频里的颜色，
   /// 而不是抓一帧静态封面；真实画面仍由上方 60fps 的视频纹理负责，互不干扰。
   final GlobalKey _videoKey = GlobalKey();
   final ValueNotifier<ui.Image?> _plate = ValueNotifier<ui.Image?>(null);
   final List<ui.Image> _retiredFrames = <ui.Image>[];
   Timer? _plateTimer;
-  static const Duration _plateInterval = Duration(milliseconds: 50);
+  bool _grabbingPlate = false;
+  static const Duration _plateInterval = Duration(milliseconds: 80);
 
   @override
   bool get wantKeepAlive => widget.isActive || widget.preload;
@@ -88,9 +96,13 @@ class _AweVideoViewState extends State<AweVideoView>
   }
 
   Future<void> _initController() async {
+    final epoch = ++_controllerEpoch;
+    // 等待上一页/上一 URL 的原生播放器完全释放，再申请新的解码器。
+    await _controllerDisposal;
+    if (!mounted || epoch != _controllerEpoch || !_shouldHold) return;
+
     final url = _url;
-    if (url == null || url.isEmpty) return;
-    if (_controller != null) return;
+    if (url == null || url.isEmpty || _controller != null) return;
 
     final ctrl = VideoPlayerController.networkUrl(
       Uri.parse(url),
@@ -101,16 +113,18 @@ class _AweVideoViewState extends State<AweVideoView>
 
     try {
       await ctrl.initialize();
-      if (!mounted || !identical(_controller, ctrl)) {
-        // 初始化期间已被切走/释放：立即回收，避免残留播放器继续占解码器与声音
-        await ctrl.dispose();
+      if (!mounted ||
+          epoch != _controllerEpoch ||
+          !identical(_controller, ctrl)) {
+        // 释放操作已由 _disposeController 接管，不能重复 dispose。
         return;
       }
       await ctrl.setLooping(true);
       await ctrl.setVolume(widget.isActive && !widget.muted ? 1.0 : 0.0);
       await ctrl.setPlaybackSpeed(widget.playbackSpeed);
-      if (!mounted || !identical(_controller, ctrl)) {
-        await ctrl.dispose();
+      if (!mounted ||
+          epoch != _controllerEpoch ||
+          !identical(_controller, ctrl)) {
         return;
       }
       ctrl.addListener(_onTick);
@@ -118,26 +132,36 @@ class _AweVideoViewState extends State<AweVideoView>
       setState(() => _initialized = true);
       _updatePlateTimer();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _grabPlate();
+        if (mounted && epoch == _controllerEpoch) _grabPlate();
       });
       if (widget.isActive) {
         if (durMs > 0) {
-          // 初始化后立刻回填真实时长，避免 GlassBar 在首帧显示 0:00/0:00
           widget.onProgress?.call(0.0, (durMs / 1000).round().clamp(1, 36000));
         }
         if (widget.playing) {
           await ctrl.play();
         }
       } else {
-        // 预加载页保持暂停在第一帧，翻到它时直接 play
         await ctrl.pause();
       }
     } catch (_) {
-      if (!mounted || !identical(_controller, ctrl)) {
-        await ctrl.dispose().catchError((_) {});
-        return;
+      if (identical(_controller, ctrl)) {
+        _controller = null;
+        ctrl.removeListener(_onTick);
+        _controllerDisposal = ctrl.dispose().catchError((_) {});
+        await _controllerDisposal;
+      } else {
+        // 并发释放已启动时等待它完成，避免新旧 ExoPlayer 短暂重叠。
+        await _controllerDisposal;
       }
-      setState(() => _failed = true);
+      if (!mounted || epoch != _controllerEpoch) return;
+      setState(() {
+        _initialized = false;
+        _hasFirstFrame = false;
+        _failed = true;
+      });
+      _clearPlate();
+      _updatePlateTimer();
     }
   }
 
@@ -147,6 +171,15 @@ class _AweVideoViewState extends State<AweVideoView>
     final totalMs = ctrl.value.duration.inMilliseconds;
     if (totalMs <= 0) return;
     final posMs = ctrl.value.position.inMilliseconds;
+    // 首帧真正解码推进后才淡入视频层，彻底避免 ExoPlayer Texture 初始化瞬间的黑屏
+    if (!_hasFirstFrame &&
+        (posMs > 0 || (ctrl.value.isPlaying && ctrl.value.size.width > 0))) {
+      if (mounted) {
+        setState(() => _hasFirstFrame = true);
+      } else {
+        _hasFirstFrame = true;
+      }
+    }
     final p = (posMs / totalMs).clamp(0.0, 1.0);
     // 节流：至少间隔 180ms 或进度变化 >= 0.8% 才回调，避免 ExoPlayer 高频 tick 拖垮 UI 线程
     if ((posMs - _lastReportedMs).abs() >= 180 ||
@@ -182,8 +215,9 @@ class _AweVideoViewState extends State<AweVideoView>
         ? oldWidget.videoUrlOverride
         : oldWidget.post.videoUrl;
     if (oldUrl != _url) {
-      _disposeController();
+      unawaited(_disposeController());
       _initialized = false;
+      _hasFirstFrame = false;
       _failed = false;
       _resetProgressCache();
       _clearPlate();
@@ -196,8 +230,11 @@ class _AweVideoViewState extends State<AweVideoView>
     final becameInactive = oldWidget.isActive && !widget.isActive;
 
     if (becameActive) {
-      if (_controller == null) {
+      if (_controller == null || _failed || (_controller?.value.hasError ?? false)) {
+        unawaited(_disposeController());
         _initialized = false;
+        _hasFirstFrame = false;
+        _failed = false;
         _resetProgressCache();
         _initController();
         _updatePlateTimer();
@@ -226,8 +263,9 @@ class _AweVideoViewState extends State<AweVideoView>
           ctrl.setVolume(0.0);
         }
       } else {
-        _disposeController();
+        unawaited(_disposeController());
         _initialized = false;
+        _hasFirstFrame = false;
         _failed = false;
         _resetProgressCache();
         _clearPlate();
@@ -243,8 +281,9 @@ class _AweVideoViewState extends State<AweVideoView>
         _resetProgressCache();
         _initController();
       } else if (oldWidget.preload && !widget.preload && _controller != null) {
-        _disposeController();
+        unawaited(_disposeController());
         _initialized = false;
+        _hasFirstFrame = false;
         _resetProgressCache();
         _clearPlate();
       }
@@ -288,6 +327,7 @@ class _AweVideoViewState extends State<AweVideoView>
     final active = mounted &&
         widget.isActive &&
         widget.playing &&
+        !widget.pauseCapture &&
         _initialized &&
         !_failed;
     if (active) {
@@ -298,28 +338,45 @@ class _AweVideoViewState extends State<AweVideoView>
     }
   }
 
-  void _grabPlate() {
-    if (!mounted || !widget.isActive || !widget.playing || !_initialized) {
+  Future<void> _grabPlate() async {
+    final ctrl = _controller;
+    if (_grabbingPlate ||
+        !mounted ||
+        !widget.isActive ||
+        !widget.playing ||
+        widget.pauseCapture ||
+        !_initialized ||
+        _failed ||
+        ctrl == null ||
+        !ctrl.value.isInitialized ||
+        ctrl.value.size.width <= 0) {
       return;
     }
     final boundary = _videoKey.currentContext?.findRenderObject();
     if (boundary is! RenderRepaintBoundary || !boundary.hasSize) return;
     final width = boundary.size.width;
     if (width <= 0) return;
-    final ratio = (96 / width).clamp(0.06, 0.5);
-    ui.Image frame;
+    final ratio = (48 / width).clamp(0.04, 0.35);
+    _grabbingPlate = true;
     try {
-      frame = boundary.toImageSync(pixelRatio: ratio);
-    } catch (_) {
-      return;
-    }
-    final old = _plate.value;
-    _plate.value = frame;
-    if (old != null) {
-      _retiredFrames.add(old);
-      while (_retiredFrames.length > 4) {
-        _retiredFrames.removeAt(0).dispose();
+      // 使用异步 toImage 替代同步 toImageSync，避免在主线程阻塞等待 GPU 光栅化
+      final frame = await boundary.toImage(pixelRatio: ratio);
+      if (!mounted || !identical(_controller, ctrl)) {
+        frame.dispose();
+        return;
       }
+      final old = _plate.value;
+      _plate.value = frame;
+      if (old != null) {
+        _retiredFrames.add(old);
+        while (_retiredFrames.length > 4) {
+          _retiredFrames.removeAt(0).dispose();
+        }
+      }
+    } catch (_) {
+      // 单帧抓图失败直接跳过，不影响正常播放
+    } finally {
+      _grabbingPlate = false;
     }
   }
 
@@ -336,20 +393,25 @@ class _AweVideoViewState extends State<AweVideoView>
     }
   }
 
-  void _disposeController() {
+  Future<void> _disposeController() {
+    // 立即使初始化/回调失效，避免旧控制器在页面切换后继续驱动 UI。
+    _controllerEpoch++;
+    _plateTimer?.cancel();
+    _plateTimer = null;
+    _clearPlate();
     final ctrl = _controller;
     _controller = null;
-    if (ctrl != null) {
-      ctrl.removeListener(_onTick);
-      ctrl.dispose();
-    }
+    if (ctrl == null) return _controllerDisposal;
+    ctrl.removeListener(_onTick);
+    _controllerDisposal = ctrl.dispose().catchError((_) {});
+    return _controllerDisposal;
   }
 
   @override
   void dispose() {
     _plateTimer?.cancel();
     _plateTimer = null;
-    _disposeController();
+    unawaited(_disposeController());
     _plate.value?.dispose();
     _plate.value = null;
     for (final frame in _retiredFrames) {
@@ -437,16 +499,22 @@ class _AweVideoViewState extends State<AweVideoView>
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          if (!ready) _CoverFallback(post: widget.post),
+                          // 始终在底层垫高清封面：首帧真正解码出来前绝不露出黑屏，就绪后柔和淡入
+                          _CoverFallback(post: widget.post),
                           if (ready)
-                            FittedBox(
-                              fit: BoxFit.cover,
-                              clipBehavior: Clip.hardEdge,
-                              alignment: Alignment.center,
-                              child: SizedBox(
-                                width: vw,
-                                height: vh,
-                                child: VideoPlayer(ctrl),
+                            AnimatedOpacity(
+                              opacity: _hasFirstFrame ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 160),
+                              curve: Curves.easeOutCubic,
+                              child: FittedBox(
+                                fit: BoxFit.cover,
+                                clipBehavior: Clip.hardEdge,
+                                alignment: Alignment.center,
+                                child: SizedBox(
+                                  width: vw,
+                                  height: vh,
+                                  child: VideoPlayer(ctrl),
+                                ),
                               ),
                             ),
                         ],

@@ -226,8 +226,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
     return Surface(
       color: AweColors.page(context),
-      child: AweGlassHost(
-        child: Stack(
+      child: Stack(
           children: [
             Positioned.fill(
               child: LayoutBuilder(
@@ -413,7 +412,6 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
         ],
-      )
       ),
     );
   }

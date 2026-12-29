@@ -38,22 +38,6 @@ abstract final class AweMotion {
       riseAndFall(time, peak, sharpness);
 }
 
-/// 液态玻璃背景捕获宿主（对应 FlClash home.dart:576 的 LiquidGlassHost）
-class AweGlassHost extends StatelessWidget {
-  const AweGlassHost({super.key, required this.child, this.forceEnabled});
-
-  final Widget child;
-  final bool? forceEnabled;
-
-  @override
-  Widget build(BuildContext context) {
-    return LiquidGlassHost(
-      enabled: forceEnabled ?? LiquidGlassScope.of(context),
-      child: child,
-    );
-  }
-}
-
 /// 对齐 prism_ui/lib/liquid_glass_capture.dart 的 LiquidGlassFade：
 /// 渐隐/显时保持背后实时折射，不要用普通 Opacity 裁断离屏层
 class AweGlassFade extends StatelessWidget {
@@ -130,63 +114,13 @@ abstract final class AweGlassTuning {
   }
 }
 
-/// AWE 液态玻璃参数（基于 prism_ui 默认 regular/pill 派生，但更通透、颜色跟随背景）：
-/// 之前直接套用 prism 默认值时 contrast 高达 ±0.4、tint 0.48~0.62，会让玻璃在
-/// 彩色视频/白底上被“加厚”成不透明黑灰；这里降低 tint 与 contrast、提高饱和度，
-/// 让背后的绿色/彩色透进玻璃；浅色（白霜）与深色（中性烟熏，不再带固定蓝调）
-/// 分别设计、明确区分。深色 tint 用中性墨黑而不是主题蓝灰，避免视频本身没颜色
-/// 时玻璃也反射出固定蓝/绿色。
+/// Use Prism's own material presets without app-specific shader overrides.
 abstract final class AweGlassStyle {
-  static LiquidGlassStyle regular(ColorScheme scheme) {
-    final base = LiquidGlassStyle.regular(scheme);
-    if (scheme.brightness == Brightness.dark) {
-      return base.copyWith(
-        tint: const Color(0xFF121317).withValues(alpha: 0.30),
-        contrast: -0.05,
-        saturation: 1.55,
-        brightness: 1.04,
-        rim: 0.50,
-        rimWidth: 1.3,
-        rimTail: 0.25,
-        rimFocus: 1,
-        rimAdded: 0.46,
-      );
-    }
-    return base.copyWith(
-      tint: const Color(0x4DFFFFFF),
-      contrast: 0.05,
-      saturation: 1.80,
-      brightness: 1.02,
-      rim: 0.40,
-      rimWidth: 1.3,
-      rimTail: 0.24,
-      hairline: 0.36,
-    );
-  }
+  static LiquidGlassStyle regular(ColorScheme scheme) =>
+      LiquidGlassStyle.regular(scheme);
 
-  static LiquidGlassStyle pill(ColorScheme scheme) {
-    final base = LiquidGlassStyle.pill(scheme);
-    if (scheme.brightness == Brightness.dark) {
-      return base.copyWith(
-        tint: const Color(0xFF121317).withValues(alpha: 0.26),
-        contrast: -0.05,
-        haze: 0.44,
-        hazeBlur: 11,
-        saturation: 1.45,
-        brightness: 1.04,
-        rim: 0.52,
-      );
-    }
-    return base.copyWith(
-      tint: const Color(0x47FFFFFF),
-      contrast: 0.05,
-      haze: 0.48,
-      hazeBlur: 11,
-      saturation: 1.80,
-      brightness: 1.02,
-      hairline: 0.44,
-    );
-  }
+  static LiquidGlassStyle pill(ColorScheme scheme) =>
+      LiquidGlassStyle.pill(scheme);
 }
 
 /// 对齐 FlClash status_badge.dart:52 的 LiquidGlassStyle.lerp 平滑插值包装
@@ -345,14 +279,13 @@ class _PressableGlassPaneState extends State<_PressableGlassPane> {
       child: widget.child,
     );
     if (widget.onTap == null) return pane;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapUp: (_) {
-        setState(() => _pressed = false);
-        widget.onTap?.call();
+    return PressRegion(
+      onTap: widget.onTap,
+      onPressChange: (pressed) {
+        if (_pressed != pressed && mounted) {
+          setState(() => _pressed = pressed);
+        }
       },
-      onTapCancel: () => setState(() => _pressed = false),
       child: pane,
     );
   }
@@ -414,7 +347,7 @@ class AweGlassBanner extends StatelessWidget {
   }
 }
 
-/// 实时触控光晕 + 弹性反馈包装（专用于 GlassBar 等大面积玻璃条）
+/// Prism-owned press state and elastic response for a glass control.
 class AweElasticControl extends StatefulWidget {
   const AweElasticControl({
     super.key,
@@ -424,8 +357,11 @@ class AweElasticControl extends StatefulWidget {
     this.maxGrowth = 14,
   });
 
-  final Widget Function(BuildContext context, bool pressed, LiquidGlassGlow? glow)
-      builder;
+  final Widget Function(
+    BuildContext context,
+    bool pressed,
+    LiquidGlassGlow? glow,
+  ) builder;
   final VoidCallback? onTap;
   final bool pullPastEdges;
   final double maxGrowth;
@@ -434,78 +370,23 @@ class AweElasticControl extends StatefulWidget {
   State<AweElasticControl> createState() => _AweElasticControlState();
 }
 
-class _AweElasticControlState extends State<AweElasticControl>
-    with SingleTickerProviderStateMixin {
-  Offset _touchLocal = Offset.zero;
-  Offset? _downPos;
-  bool _isDown = false;
-
-  late final AnimationController _glowFade = AnimationController(
-    vsync: this,
-    duration: AweMotion.glassGlowIn,
-    reverseDuration: AweMotion.glassGlowOut,
-  );
-
-  @override
-  void dispose() {
-    _glowFade.dispose();
-    super.dispose();
-  }
-
-  void _down(PointerDownEvent e) {
-    _downPos = e.localPosition;
-    _touchLocal = e.localPosition;
-    _isDown = true;
-    _glowFade.forward();
-  }
-
-  void _move(PointerMoveEvent e) {
-    if (_isDown) {
-      setState(() => _touchLocal = e.localPosition);
-    }
-  }
-
-  void _up(PointerUpEvent e) {
-    final start = _downPos;
-    _downPos = null;
-    _isDown = false;
-    _glowFade.reverse();
-    if (start != null && (e.localPosition - start).distance < 12) {
-      widget.onTap?.call();
-    }
-  }
-
-  void _cancel(PointerCancelEvent e) {
-    _downPos = null;
-    _isDown = false;
-    _glowFade.reverse();
-  }
+class _AweElasticControlState extends State<AweElasticControl> {
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
     return ElasticPress(
       pullPastEdges: widget.pullPastEdges,
       maxGrowth: widget.maxGrowth,
-      child: Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: _down,
-        onPointerMove: _move,
-        onPointerUp: _up,
-        onPointerCancel: _cancel,
-        child: AnimatedBuilder(
-          animation: _glowFade,
-          builder: (context, _) {
-            final t = Curves.easeOut.transform(_glowFade.value);
-            final glow = t > 0.001
-                ? LiquidGlassGlow(
-                    center: _touchLocal,
-                    reach: 34,
-                    strength: 0.14 * t,
-                    wash: 0.65 * t,
-                  )
-                : null;
-            return widget.builder(context, _isDown, glow);
-          },
+      child: PressRegion(
+        onTap: widget.onTap ?? () {},
+        onPressChange: (pressed) {
+          if (_pressed != pressed && mounted) {
+            setState(() => _pressed = pressed);
+          }
+        },
+        child: Builder(
+          builder: (context) => widget.builder(context, _pressed, null),
         ),
       ),
     );

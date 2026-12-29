@@ -7,6 +7,20 @@ import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import '../app/models.dart';
 
+/// A single server-backed page. The cursor is the next refresh index used by
+/// the endpoint; hasMore is derived only from the server response.
+class AppFeedPage {
+  const AppFeedPage({
+    required this.items,
+    required this.cursor,
+    required this.hasMore,
+  });
+
+  final List<Post> items;
+  final String cursor;
+  final bool hasMore;
+}
+
 /// 1:1 复刻 AweCore/Net/AppFeed.swift + HomeFeed + NearbyFeed + FallFeed：
 /// 均直连抖音 App 无需签名与登录的真实接口：
 /// - HomeFeed：/aweme/v1/feed/（App 首页竖屏推荐流，匿名，绝不能带 sessionid）
@@ -29,8 +43,6 @@ class AppFeed {
   };
 
   static Future<String>? _deviceFuture;
-  static int _homeRound = 0;
-  static int _nearbyRound = 0;
   static int _fallRound = 0;
 
   static String _generateDeviceId() {
@@ -65,10 +77,11 @@ class AppFeed {
     }
   }
 
-  /// 推荐：App 首页那条流（匿名，不能带账号）。对应 AppFeed.swift:77-97 HomeFeed
-  static Future<List<Post>> fetchHomeFeed() async {
-    _homeRound += 1;
-    final round = _homeRound;
+  /// 推荐：App 首页那条流（匿名，不能带账号）。
+  /// cursor 是上一页使用的 refresh_index；第一页从 0 开始。
+  static Future<AppFeedPage> fetchHomeFeedPage({String cursor = '0'}) async {
+    final previousRound = int.tryParse(cursor) ?? 0;
+    final round = previousRound + 1;
     final uri = Uri.https('aweme.snssdk.com', '/aweme/v1/feed/', {
       'aid': '1128',
       'app_name': 'aweme',
@@ -95,9 +108,13 @@ class AppFeed {
       }
       final body = await response.transform(utf8.decoder).join();
       final decoded = jsonDecode(body);
-      if (decoded is! Map<String, dynamic>) return const [];
+      if (decoded is! Map<String, dynamic>) {
+        return AppFeedPage(items: const [], cursor: '$round', hasMore: false);
+      }
       final rawList = decoded['aweme_list'];
-      if (rawList is! List) return const [];
+      if (rawList is! List) {
+        return AppFeedPage(items: const [], cursor: '$round', hasMore: false);
+      }
 
       final posts = <Post>[];
       final seen = <String>{};
@@ -109,11 +126,22 @@ class AppFeed {
           posts.add(post);
         }
       }
-      return posts;
+      return AppFeedPage(
+        items: posts,
+        cursor: '$round',
+        hasMore: _serverHasMore(decoded['has_more']),
+      );
     } finally {
       client.close(force: false);
     }
   }
+
+  /// 兼容旧调用方；分页业务应使用 fetchHomeFeedPage。
+  static Future<List<Post>> fetchHomeFeed() async =>
+      (await fetchHomeFeedPage()).items;
+
+  static bool _serverHasMore(dynamic value) =>
+      value == true || value == 1 || value == '1';
 
   /// 并发拉取真实视频（NearbyFeed）+ 真实图集笔记（FallFeed）
   static Future<List<Post>> fetchRealPosts({
@@ -147,28 +175,66 @@ class AppFeed {
     return merged;
   }
 
-  /// 同城真实视频流（并发两批，对齐 NearbyFeed.swift）
-  static Future<List<Post>> fetchNearby({String city = '110000'}) =>
-      _fetchNearbyVideos(city: city, count: 20);
+  /// 同城真实视频流分页。每页按顺序请求两个 refresh_index，
+  /// 第二批失败时保留其游标，供下一次触底重试。
+  static Future<AppFeedPage> fetchNearbyPage({
+    String city = '110000',
+    String cursor = '0',
+    int count = 20,
+  }) async {
+    final base = int.tryParse(cursor) ?? 0;
+    final firstRound = base + 1;
+    final secondRound = base + 2;
+    final first = await _fetchNearbyRoundPage(
+      city: city,
+      count: count,
+      round: firstRound,
+    );
 
-  /// 对齐 NearbyFeed.swift:103-117：每次并发拉两批，按顺序拼起来
+    // 两批请求按 refresh_index 顺序执行。如果第二批临时失败，先返回第一批，
+    // 游标停在第一批；下次触底会从失败的第二批重试，而不是跳过该轮。
+    AppFeedPage second;
+    try {
+      second = await _fetchNearbyRoundPage(
+        city: city,
+        count: count,
+        round: secondRound,
+      );
+    } catch (_) {
+      if (first.items.isEmpty && !first.hasMore) rethrow;
+      return AppFeedPage(
+        items: first.items,
+        cursor: '$firstRound',
+        hasMore: true,
+      );
+    }
+
+    final seen = <String>{};
+    final items = <Post>[
+      for (final page in [first, second])
+        for (final post in page.items)
+          if (seen.add(post.id)) post,
+    ];
+    return AppFeedPage(
+      items: items,
+      cursor: '$secondRound',
+      hasMore: first.hasMore || second.hasMore,
+    );
+  }
+
+  /// 兼容现有非分页调用方。
+  static Future<List<Post>> fetchNearby({String city = '110000'}) async =>
+      (await fetchNearbyPage(city: city)).items;
+
+  /// Nearby 视频与 Fall 图集的单次组合回退，不参与持续分页。
   static Future<List<Post>> _fetchNearbyVideos({
     required String city,
     required int count,
   }) async {
-    final base = _nearbyRound;
-    _nearbyRound += 2;
-    final results = await Future.wait<List<Post>>([
-      _fetchNearbyRound(city: city, count: count, round: base + 1)
-          .catchError((_) => <Post>[]),
-      _fetchNearbyRound(city: city, count: count, round: base + 2)
-          .catchError((_) => <Post>[]),
-    ]);
-    final seen = <String>{};
-    return [...results[0], ...results[1]].where((p) => seen.add(p.id)).toList();
+    return (await fetchNearbyPage(city: city, count: count)).items;
   }
 
-  static Future<List<Post>> _fetchNearbyRound({
+  static Future<AppFeedPage> _fetchNearbyRoundPage({
     required String city,
     required int count,
     required int round,
@@ -205,9 +271,13 @@ class AppFeed {
       }
       final body = await response.transform(utf8.decoder).join();
       final decoded = jsonDecode(body);
-      if (decoded is! Map<String, dynamic>) return const [];
+      if (decoded is! Map<String, dynamic>) {
+        return AppFeedPage(items: const [], cursor: '$round', hasMore: false);
+      }
       final rawList = decoded['aweme_list'];
-      if (rawList is! List) return const [];
+      if (rawList is! List) {
+        return AppFeedPage(items: const [], cursor: '$round', hasMore: false);
+      }
 
       final posts = <Post>[];
       final seen = <String>{};
@@ -218,7 +288,11 @@ class AppFeed {
           posts.add(post);
         }
       }
-      return posts;
+      return AppFeedPage(
+        items: posts,
+        cursor: '$round',
+        hasMore: _serverHasMore(decoded['has_more']),
+      );
     } finally {
       client.close(force: false);
     }

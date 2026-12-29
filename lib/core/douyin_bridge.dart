@@ -387,7 +387,7 @@ const list = (d.aweme_list || d.items || []).filter(Boolean).map(a => {
     dur: v.duration || 0,
     likes: st.digg_count || 0, comments: st.comment_count || 0, collects: st.collect_count || 0, shares: st.share_count || 0 };
 });
-return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? '0'), hasMore: !!d.has_more });
+return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? '0'), hasMore: d.has_more === true || d.has_more === 1 || d.has_more === '1' });
 ''';
 
   static const String _homeUrl = 'https://www.douyin.com/';
@@ -397,9 +397,9 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
   late final WebViewController controller;
   final Map<String, Completer<String>> _pending = {};
   int _reqSeq = 0;
-  int _refreshIndex = 1;
   bool _pageReady = false;
   bool _loggedIn = false;
+  int _loginCheckEpoch = 0;
 
   bool get isReady => _pageReady;
   bool get isLoggedIn => _loggedIn;
@@ -497,46 +497,24 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
 })();
 ''';
 
-    await controller.runJavaScript(wrapped);
     try {
+      await controller.runJavaScript(wrapped);
       return await completer.future.timeout(timeout);
     } finally {
       _pending.remove(reqId);
     }
   }
 
-  /// 登录态只看共享 Cookie 里有没有 sessionid（对齐 DYLoginState.swift:6-13）：
-  /// 不依赖签名页 JS 是否加载好，也不读 document.cookie（HttpOnly 读不到、过期旧 cookie 还会误判）
+  /// 本地 sessionid 只作为探测前置条件；最终登录态以抖音账户接口验证结果为准。
+  /// 不读 document.cookie，因为 HttpOnly Cookie 对 JS 不可见。
   static const String _cookieDomain = 'https://www.douyin.com';
 
-  /// 属于登录态、退出时应该清掉的 cookie；ttwid / device_id / msToken 等设备指纹保留
-  static const Set<String> _sessionCookieNames = {
-    'sessionid',
-    'sessionid_ss',
-    'sid_tt',
-    'sid_guard',
-    'sid_ucp_v1',
-    'ssid_ucp_v1',
-    'uid_tt',
-    'uid_tt_ss',
-    'passport_auth_info',
-    'passport_auth_status',
-    'passport_auth_status_ss',
-    'passport_csrf_token',
-    'passport_csrf_token_default',
-    'odin_tt_login',
-  };
-
   Future<List<WebViewCookie>> _douyinCookies() async {
-    try {
-      final list = await WebViewCookieManager()
-          .getCookies(domain: Uri.parse(_cookieDomain));
-      return list
-          .where((c) => c.value.isNotEmpty && c.domain.endsWith('douyin.com'))
-          .toList();
-    } catch (_) {
-      return const [];
-    }
+    final list = await WebViewCookieManager()
+        .getCookies(domain: Uri.parse(_cookieDomain));
+    return list
+        .where((c) => c.value.isNotEmpty && c.domain.endsWith('douyin.com'))
+        .toList();
   }
 
   /// 当前 cookie jar 里的 sessionid（没有登录返回 null）
@@ -547,9 +525,41 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
     return null;
   }
 
-  /// 检测共享 Cookie 中是否存在 sessionid（读 cookie jar，不读 document.cookie）
+  /// 检测登录态：Cookie 只用于判断是否需要探测，最终以抖音账户接口返回的
+  /// user 对象为准，避免过期 sessionid 残留导致误报已登录。
   Future<bool> checkLogin() async {
-    final next = (await sessionId()) != null;
+    final checkEpoch = ++_loginCheckEpoch;
+    final String? session;
+    try {
+      session = await sessionId();
+    } catch (_) {
+      // Cookie 存储查询失败不等于用户已退出，保留上一次已验证状态。
+      return _loggedIn;
+    }
+    if (checkEpoch != _loginCheckEpoch) return _loggedIn;
+
+    var next = _loggedIn;
+    if (session == null) {
+      next = false;
+    } else if (_pageReady) {
+      try {
+        final raw = await _callJs(
+          _verifySessionJS,
+          const {},
+          timeout: const Duration(seconds: 10),
+        );
+        final result = jsonDecode(raw);
+        if (result is Map<String, dynamic>) {
+          next = result['httpStatus'] == 200 &&
+              result['statusCode'] == 0 &&
+              result['hasUser'] == true;
+        }
+      } catch (_) {
+        // 网络/签名页暂时不可用时保留上一次已验证状态，不把临时故障误判为登出。
+      }
+    }
+    // 较早发起的检查不能覆盖更新的登录/退出结果。
+    if (checkEpoch != _loginCheckEpoch) return _loggedIn;
     if (next != _loggedIn) {
       _loggedIn = next;
       notifyListeners();
@@ -557,46 +567,44 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
     return _loggedIn;
   }
 
-  /// 退出登录：先让抖音作废本次登录，再只清登录态 cookie，保留设备指纹（ttwid/device_id 等）
+  /// 尝试退出抖音。服务端登出负责使 HttpOnly 会话失效；同源脚本只清理 JS 可见 Cookie。
+  /// 不调用全局 clearCookies()，以免连带清除其他网站的 WebView 登录态。
   Future<void> clearCookiesAndLogout() async {
+    // 使登出前尚未完成的校验失效，防止旧校验结果覆盖退出状态。
+    _loginCheckEpoch++;
+    await waitReady();
     if (_pageReady) {
       try {
         await _callJs(_logoutJS, const {},
-            timeout: const Duration(seconds: 6));
+            timeout: const Duration(seconds: 8));
       } catch (_) {
-        // 服务端登出失败也继续清本地登录态
+        // 服务端登出失败时仍尝试清理可访问的同源会话 Cookie。
       }
-    }
-    final cm = WebViewCookieManager();
-    final all = await _douyinCookies();
-    final keep = all.where((c) => !_sessionCookieNames.contains(c.name)).toList();
-    await cm.clearCookies();
-    for (final c in keep) {
       try {
-        await cm.setCookie(
-          WebViewCookie(
-            name: c.name,
-            value: c.value,
-            domain: c.domain,
-            path: c.path.isEmpty ? '/' : c.path,
-          ),
-        );
+        await controller.runJavaScript(_clearSessionCookiesJS);
       } catch (_) {
-        // 个别 cookie 无法回写时忽略
+        // 页面可能已导航离开；不以全局清 Cookie 作为回退。
       }
     }
+    _loginCheckEpoch++;
     _loggedIn = false;
     notifyListeners();
-    await reload();
+    try {
+      await reload();
+    } catch (_) {
+      // WebView 暂时无法重载时仍保留本地退出状态。
+    }
   }
 
-  /// 推荐流：GET /aweme/v1/web/tab/feed/（自动携带抖音 SDK 生成的 a_bogus 签名）
-  Future<List<Post>> fetchRecommendedFeed() async {
-    _refreshIndex += 1;
+  /// 推荐流分页：refresh_index 作为请求推进游标，hasMore 由服务端返回。
+  Future<({List<Post> items, String cursor, bool hasMore})>
+      fetchRecommendedFeedPage({String cursor = '0'}) async {
+    final previousIndex = int.tryParse(cursor) ?? 0;
+    final refresh = previousIndex + 1;
     final raw = await _callJs(_tabFeedJS, {
-      'refresh': '$_refreshIndex',
+      'refresh': '$refresh',
       'install': '$_installTime',
-      'pull': _refreshIndex <= 2 ? '0' : '2',
+      'pull': refresh <= 2 ? '0' : '2',
     });
     final map = jsonDecode(raw) as Map<String, dynamic>;
     final status = (map['status'] as num?)?.toInt() ?? 0;
@@ -604,16 +612,25 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
       throw Exception('推荐流请求失败（HTTP $status）');
     }
     final items = map['items'];
-    if (items is! List) return const [];
     final out = <Post>[];
-    for (final e in items) {
-      if (e is Map<String, dynamic>) {
-        final post = _parseBridgePost(e);
-        if (post != null) out.add(post);
+    if (items is List) {
+      for (final e in items) {
+        if (e is Map<String, dynamic>) {
+          final post = _parseBridgePost(e);
+          if (post != null) out.add(post);
+        }
       }
     }
-    return out;
+    return (
+      items: out,
+      cursor: (map['cursor'] ?? '$refresh').toString(),
+      hasMore: map['hasMore'] == true,
+    );
   }
+
+  /// 兼容旧调用方。
+  Future<List<Post>> fetchRecommendedFeed() async =>
+      (await fetchRecommendedFeedPage()).items;
 
   /// 关注流：GET /aweme/v1/web/follow/feed/（需要登录）
   Future<({List<Post> items, String cursor, bool hasMore})> fetchFollowingFeed({
@@ -1041,7 +1058,7 @@ const items = (d.aweme_list || []).map(a => !a ? null
   : (a.cell_room ? mapLiveCard(a)
     : (a.video ? Object.assign(window.__aweMapA(a), (a.is_ads || a.raw_ad_data) ? { isAd: true } : {}) : null))
 ).filter(Boolean);
-return JSON.stringify({ status: r.s, items, hasMore: !!d.has_more });
+return JSON.stringify({ status: r.s, items, cursor: String(__a.refresh), hasMore: d.has_more === true || d.has_more === 1 || d.has_more === '1' });
 ''';
 
   static const String _commentJS = r'''
@@ -1126,6 +1143,22 @@ const r = await window.__aweReq('GET', '/aweme/v1/web/hot/search/list/?' + windo
 const d = window.__aweParse(r.t) || {};
 const wl = ((d.data || {}).word_list) || [];
 return JSON.stringify(wl.filter(w => w && w.word).map(w => ({ word: w.word, hot: w.hot_value || 0, pos: w.position ?? null })));
+''';
+
+  static const String _verifySessionJS = r'''
+const r = await window.__aweReq('GET', '/aweme/v1/web/user/profile/self/?' + window.__aweQ({ aid: '6383' }));
+const d = window.__aweParse(r.t) || {};
+return JSON.stringify({ httpStatus: r.s, statusCode: d.status_code ?? null, hasUser: !!(d.user && typeof d.user === 'object') });
+''';
+
+  static const String _clearSessionCookiesJS = r'''
+const names = ['sessionid','sessionid_ss','sid_tt','sid_guard','sid_ucp_v1','ssid_ucp_v1','uid_tt','uid_tt_ss','passport_auth_info','passport_auth_status','passport_auth_status_ss','passport_csrf_token','passport_csrf_token_default','odin_tt_login'];
+for (const name of names) {
+  document.cookie = name + '=; Max-Age=0; path=/; domain=.douyin.com';
+  document.cookie = name + '=; Max-Age=0; path=/; domain=douyin.com';
+  document.cookie = name + '=; Max-Age=0; path=/';
+}
+return '{}';
 ''';
 
   static const String _logoutJS = r'''

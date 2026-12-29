@@ -73,8 +73,8 @@ class RadialWheel extends StatelessWidget {
         duration: const Duration(milliseconds: 180),
         curve: AweMotion.springCurve(AweMotion.droplet, seconds: 0.3),
         builder: (context, t, child) {
-          return Opacity(
-            opacity: t.clamp(0.0, 1.0),
+          return LiquidGlassFade(
+            opacity: AlwaysStoppedAnimation(t.clamp(0.0, 1.0)),
             child: Transform.translate(
               offset: center,
               child: Transform.scale(
@@ -216,8 +216,7 @@ class QualityPicker extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
+        PressRegion(
           onTap: onDismiss,
           child: const ColoredBox(color: Color(0x00000000)),
         ),
@@ -230,8 +229,7 @@ class QualityPicker extends StatelessWidget {
               children: [
                 for (final q in levels) ...[
                   if (q != levels.first) const SizedBox(width: 8),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
+                  PressRegion(
                     onTap: () => onPick(q),
                     child: AweGlassSurface(
                       borderRadius: BorderRadius.circular(21),
