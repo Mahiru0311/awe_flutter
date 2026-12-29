@@ -389,12 +389,147 @@ class _LiquidGlassHostLayer extends ContainerLayer {
   // would hold the atlas it last drew from until it painted again.
   var _panes = <_LiquidGlassLayer>{};
 
+  int _sceneToken = -1;
+  int _paneToken = -1;
+  final Stopwatch _clock = Stopwatch()..start();
+  int _lastCaptureUs = -1000000;
+  Timer? _flush;
+  // Content under glass (a scrolling list, danmaku, the video plate) only
+  // refreshes the capture at about 15 fps; a pane that itself moves or changes
+  // style is captured the frame it paints, so glass animation stays at 60 fps.
+  static const int _contentGapUs = 32000;
+
   @override
   void addToScene(ui.SceneBuilder builder) {
     if (!_hasHostAbove) {
-      _capture();
+      final (:content, :panes) = _token();
+      if (content != _sceneToken) {
+        final now = _clock.elapsedMicroseconds;
+        final urgent = _sceneToken == -1 ||
+            panes != _paneToken ||
+            now - _lastCaptureUs >= _contentGapUs;
+        if (urgent) {
+          _flush?.cancel();
+          _flush = null;
+          _sceneToken = content;
+          _paneToken = panes;
+          _lastCaptureUs = now;
+          _capture();
+        } else {
+          _scheduleFlush(_contentGapUs - (now - _lastCaptureUs));
+        }
+      }
     }
     super.addToScene(builder);
+  }
+
+  void _scheduleFlush(int delayUs) {
+    if (_flush != null) {
+      return;
+    }
+    _flush = Timer(Duration(microseconds: delayUs), () {
+      _flush = null;
+      if (attached) {
+        SchedulerBinding.instance.scheduleFrame();
+      }
+    });
+  }
+
+  /// A cheap digest of everything under the host that a capture reads. Frames
+  /// that only changed an external texture, which a capture cannot sample,
+  /// leave it equal, and the panes keep drawing from the last capture instead
+  /// of replaying the whole backdrop again.
+  ({int content, int panes}) _token() {
+    final base = Object.hash(
+      LiquidGlassTuning.instance.revision,
+      quality.index,
+      devicePixelRatio,
+      bounds.left,
+      bounds.top,
+      bounds.width,
+      bounds.height,
+    );
+    var hash = base;
+    var panes = base;
+    void walk(Layer layer) {
+      hash = Object.hash(hash, layer.runtimeType);
+      switch (layer) {
+        case _LiquidGlassLayer pane:
+          final state = Object.hash(identityHashCode(pane), pane._revision);
+          hash = Object.hash(hash, state);
+          panes = Object.hash(panes, state);
+        case _LiquidGlassVeilLayer veil:
+          hash = Object.hash(hash, veil.color, veil.rect);
+        case _LiquidGlassFadeLayer fade:
+          hash = Object.hash(hash, fade.alpha, fade.offset);
+        case PictureLayer picture:
+          hash = Object.hash(hash, identityHashCode(picture.picture));
+        case TransformLayer transform:
+          final matrix = transform.transform?.storage;
+          hash = Object.hash(
+            hash,
+            transform.offset,
+            matrix == null ? 0 : Object.hashAll(matrix),
+          );
+        case OffsetLayer offset:
+          hash = Object.hash(hash, offset.offset);
+        case LeaderLayer leader:
+          hash = Object.hash(hash, leader.offset, identityHashCode(leader.link));
+        case FollowerLayer follower:
+          hash = Object.hash(
+            hash,
+            follower.linkedOffset,
+            identityHashCode(follower.link),
+            follower.showWhenUnlinked,
+            follower.unlinkedOffset,
+          );
+        case OpacityLayer opacity:
+          hash = Object.hash(hash, opacity.alpha);
+        case ColorFilterLayer filter:
+          hash = Object.hash(hash, filter.colorFilter);
+        case ImageFilterLayer filter:
+          hash = Object.hash(hash, filter.imageFilter);
+        case BackdropFilterLayer filter:
+          hash = Object.hash(hash, filter.filter);
+        case ShaderMaskLayer mask:
+          hash = Object.hash(
+            hash,
+            mask.shader,
+            mask.maskRect,
+            mask.blendMode,
+          );
+        case ClipRectLayer clip:
+          hash = Object.hash(hash, clip.clipRect, clip.clipBehavior);
+        case ClipRRectLayer clip:
+          hash = Object.hash(hash, clip.clipRRect, clip.clipBehavior);
+        case ClipRSuperellipseLayer clip:
+          hash = Object.hash(
+            hash,
+            clip.clipRSuperellipse,
+            clip.clipBehavior,
+          );
+        case ClipPathLayer clip:
+          hash = Object.hash(hash, clip.clipPath, clip.clipBehavior);
+        case TextureLayer texture:
+          hash = Object.hash(hash, texture.textureId, texture.filterQuality);
+        case PlatformViewLayer view:
+          hash = Object.hash(hash, view.viewId);
+        default:
+          break;
+      }
+      if (layer is ContainerLayer) {
+        for (Layer? child = layer.firstChild;
+            child != null;
+            child = child.nextSibling) {
+          walk(child);
+        }
+      }
+    }
+
+    for (Layer? child = firstChild; child != null; child = child.nextSibling) {
+      walk(child);
+    }
+    return (content: hash, panes: panes);
   }
 
   bool get _hasHostAbove {
@@ -408,6 +543,8 @@ class _LiquidGlassHostLayer extends ContainerLayer {
 
   @override
   void dispose() {
+    _flush?.cancel();
+    _flush = null;
     for (final pane in _panes) {
       pane._dropCaptured();
     }

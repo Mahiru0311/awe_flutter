@@ -161,7 +161,7 @@ class _WheelBubble extends StatelessWidget {
               borderRadius: BorderRadius.circular(999),
               styleOverride: picked
                   ? LiquidGlassStyle.tinted(scheme, const Color(0xFFFFFFFF))
-                  : AweGlassStyle.pill(scheme),
+                  : AweGlassStyle.regular(scheme),
               child: SizedBox(
                 width: 58,
                 height: 58,
@@ -235,7 +235,7 @@ class QualityPicker extends StatelessWidget {
                       borderRadius: BorderRadius.circular(21),
                       styleOverride: q.title == current?.title
                           ? LiquidGlassStyle.tinted(scheme, const Color(0xFFFFFFFF))
-                          : AweGlassStyle.pill(scheme),
+                          : AweGlassStyle.regular(scheme),
                       child: SizedBox(
                         height: 42,
                         child: Padding(

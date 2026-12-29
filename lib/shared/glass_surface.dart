@@ -220,7 +220,7 @@ class AweGlassPill extends StatelessWidget {
     final radius = borderRadius ?? BorderRadius.circular((height ?? 44) / 2);
 
     Widget pane = _PressableGlassPane(
-      style: style ?? AweGlassStyle.pill(scheme),
+      style: style ?? AweGlassStyle.regular(scheme),
       borderRadius: radius,
       shadows: shadows,
       onTap: onTap,

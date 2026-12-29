@@ -447,7 +447,7 @@ class _DanmakuInputBarState extends State<DanmakuInputBar> {
           children: [
             Expanded(
               child: LiquidGlass(
-                style: AweGlassStyle.pill(scheme),
+                style: AweGlassStyle.regular(scheme),
                 borderRadius: BorderRadius.circular(22),
                 child: SizedBox(
                   height: 46,

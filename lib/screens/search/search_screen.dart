@@ -314,7 +314,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   Expanded(
                     child: GooSurface(
                       glass: LiquidGlassScope.of(context)
-                          ? AweGlassStyle.pill(scheme)
+                          ? AweGlassStyle.regular(scheme)
                           : null,
                       color: scheme.brightness == Brightness.dark
                           ? const Color(0x99252836)

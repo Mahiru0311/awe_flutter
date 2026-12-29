@@ -346,7 +346,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 14,
                                   ),
-                                  style: AweGlassStyle.pill(darkScheme),
+                                  style: AweGlassStyle.regular(darkScheme),
                                   child: Align(
                                     alignment: Alignment.centerLeft,
                                     child: EditableText(
@@ -368,7 +368,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               AweGlassPill(
                                 height: 44,
                                 padding: EdgeInsets.zero,
-                                style: AweGlassStyle.pill(darkScheme),
+                                style: AweGlassStyle.regular(darkScheme),
                                 onTap: _send,
                                 child: SizedBox(
                                   width: 54,

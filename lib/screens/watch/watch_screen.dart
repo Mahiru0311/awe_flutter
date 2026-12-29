@@ -522,7 +522,12 @@ class _WatchScreenState extends State<WatchScreen>
   void _handleSingleTap(Post post) {
     final router = RouterScope.of(context, listen: false);
     if (_theater) {
-      _toggleTheaterBar();
+      if (!_playing) {
+        setState(() => _playing = true);
+        _revealTheaterBar();
+      } else {
+        _toggleTheaterBar();
+      }
       return;
     }
     if (_toolsOpen) {
@@ -1009,7 +1014,7 @@ class _WatchScreenState extends State<WatchScreen>
                                   muted: _muted,
                                   videoUrlOverride:
                                       itemQuality?.url,
-                                  preload: idx == cur - 1 || idx == cur + 1,
+                                  preload: idx == cur + 1,
                                   pauseCapture: router.glassQuality == null ||
                                       _clean ||
                                       _showsPanel ||
@@ -1316,8 +1321,21 @@ class _WatchScreenState extends State<WatchScreen>
                       ),
                     ),
 
-                // 6) 横屏全屏：退出按钮 + 自动隐藏的紧凑进度条
+                // 6) 横屏全屏：退出按钮 + 暂停态中央可点播放键 + 自动隐藏的紧凑进度条
                 if (_theater) ...[
+                  if (!_playing)
+                    Positioned.fill(
+                      child: Center(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            setState(() => _playing = true);
+                            _revealTheaterBar();
+                          },
+                          child: const SizedBox(width: 96, height: 96),
+                        ),
+                      ),
+                    ),
                   // 退出按钮常驻：不随进度条 3.5s 自动隐藏，横屏随时一键回竖屏
                   if (!_clean)
                     Positioned(

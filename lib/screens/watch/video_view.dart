@@ -76,7 +76,7 @@ class _AweVideoViewState extends State<AweVideoView>
   final List<ui.Image> _retiredFrames = <ui.Image>[];
   Timer? _plateTimer;
   bool _grabbingPlate = false;
-  static const Duration _plateInterval = Duration(milliseconds: 80);
+  static const Duration _plateInterval = Duration(milliseconds: 33);
 
   @override
   bool get wantKeepAlive => widget.isActive || widget.preload;
@@ -140,6 +140,14 @@ class _AweVideoViewState extends State<AweVideoView>
         }
         if (widget.playing) {
           await ctrl.play();
+          if (mounted &&
+              epoch == _controllerEpoch &&
+              identical(_controller, ctrl) &&
+              !_hasFirstFrame &&
+              ctrl.value.isInitialized &&
+              ctrl.value.size.width > 0) {
+            setState(() => _hasFirstFrame = true);
+          }
         }
       } else {
         await ctrl.pause();
@@ -169,9 +177,8 @@ class _AweVideoViewState extends State<AweVideoView>
     final ctrl = _controller;
     if (ctrl == null || !ctrl.value.isInitialized || !widget.isActive) return;
     final totalMs = ctrl.value.duration.inMilliseconds;
-    if (totalMs <= 0) return;
     final posMs = ctrl.value.position.inMilliseconds;
-    // 首帧真正解码推进后才淡入视频层，彻底避免 ExoPlayer Texture 初始化瞬间的黑屏
+    // 只要开始播放或有进度且尺寸已就绪，立刻淡入视频层，避免因 duration 暂为 0 卡在封面
     if (!_hasFirstFrame &&
         (posMs > 0 || (ctrl.value.isPlaying && ctrl.value.size.width > 0))) {
       if (mounted) {
@@ -180,6 +187,7 @@ class _AweVideoViewState extends State<AweVideoView>
         _hasFirstFrame = true;
       }
     }
+    if (totalMs <= 0) return;
     final p = (posMs / totalMs).clamp(0.0, 1.0);
     // 节流：至少间隔 180ms 或进度变化 >= 0.8% 才回调，避免 ExoPlayer 高频 tick 拖垮 UI 线程
     if ((posMs - _lastReportedMs).abs() >= 180 ||
@@ -246,6 +254,9 @@ class _AweVideoViewState extends State<AweVideoView>
         ctrl.setPlaybackSpeed(widget.playbackSpeed);
         if (widget.playing) {
           ctrl.play();
+          if (!_hasFirstFrame && ctrl.value.size.width > 0) {
+            _hasFirstFrame = true;
+          }
         } else {
           ctrl.pause();
         }
