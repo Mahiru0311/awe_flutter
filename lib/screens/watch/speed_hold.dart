@@ -6,20 +6,25 @@ import '../../shared/awe_animations.dart';
 import '../../shared/awe_glyphs.dart';
 
 /// 1:1 复刻 Awe/Feed/SpeedHold.swift：
-/// - 长按 0.35s 触发，初始 2.0×
-/// - 左右每滑动 34dp 换一档（0.25× 步进，范围 0.25× – 3.0×）
-/// - 下滑超过 54dp 锁定（锁定后水平偏移不再改挡位）
-/// - 触发/锁定/松手给 mediumImpact，每次换挡给 selectionClick
+/// - 左右各 30%：长按 0.35s 触发，初始 2.0×；每滑 34dp 换挡（0.25× 步进，0.25–3.0×）；
+///   下滑超过 54dp 锁定（锁定后水平偏移不再改挡位）
+/// - 中间 40%（0.3–0.7）：长按 0.35s 冒出轮盘，往一个方向滑高亮，松手执行
 class SpeedHoldDetector extends StatefulWidget {
   const SpeedHoldDetector({
     super.key,
     required this.enabled,
     required this.onSpeedChanged,
+    this.onWheelBegan,
+    this.onWheelMoved,
+    this.onWheelEnded,
     required this.child,
   });
 
   final bool enabled;
   final void Function(double? boost, bool locks, double? lockedRate) onSpeedChanged;
+  final ValueChanged<Offset>? onWheelBegan;
+  final ValueChanged<Offset>? onWheelMoved;
+  final VoidCallback? onWheelEnded;
   final Widget child;
 
   static const double minSpeed = 0.25;
@@ -27,19 +32,25 @@ class SpeedHoldDetector extends StatefulWidget {
   static const double gearStepPx = 34.0;
   static const double lockPullPx = 54.0;
   static const Duration holdDelay = Duration(milliseconds: 350);
+  /// 中间轮盘区：两边各留 30%
+  static const double middleMin = 0.3;
+  static const double middleMax = 0.7;
 
   @override
   State<SpeedHoldDetector> createState() => _SpeedHoldDetectorState();
 }
+
+enum _HoldMode { none, speed, wheel }
 
 class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
   Timer? _holdTimer;
   Offset? _downPos;
   Offset _origin = Offset.zero;
   int _pointers = 0;
-  bool _active = false;
+  _HoldMode _mode = _HoldMode.none;
   bool _locks = false;
   double _boost = 2.0;
+  double _width = 1;
 
   @override
   void dispose() {
@@ -50,18 +61,28 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
   void _onPointerDown(PointerDownEvent e) {
     _pointers++;
     if (_pointers >= 2) {
-      // 双指捏合/清屏时不触发长按倍速
+      // 双指捏合/清屏时不触发长按倍速或轮盘
       _holdTimer?.cancel();
       _downPos = null;
       return;
     }
-    if (!widget.enabled) return;
+    if (!widget.enabled || _mode != _HoldMode.none) return;
     _downPos = e.localPosition;
     _holdTimer?.cancel();
     _holdTimer = Timer(SpeedHoldDetector.holdDelay, () {
       if (!mounted || _downPos == null) return;
-      _active = true;
-      _origin = _downPos!;
+      final at = _downPos!;
+      final frac = _width > 0 ? at.dx / _width : 0.5;
+      final inMiddle = frac >= SpeedHoldDetector.middleMin &&
+          frac <= SpeedHoldDetector.middleMax;
+      if (inMiddle && widget.onWheelBegan != null) {
+        _mode = _HoldMode.wheel;
+        HapticFeedback.mediumImpact();
+        widget.onWheelBegan!.call(at);
+        return;
+      }
+      _mode = _HoldMode.speed;
+      _origin = at;
       _locks = false;
       _boost = 2.0;
       HapticFeedback.mediumImpact();
@@ -70,13 +91,18 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
   }
 
   void _onPointerMove(PointerMoveEvent e) {
-    if (!_active) {
+    if (_mode == _HoldMode.none) {
       if (_downPos != null && (e.localPosition - _downPos!).distance > 18) {
         _holdTimer?.cancel();
         _downPos = null;
       }
       return;
     }
+    if (_mode == _HoldMode.wheel) {
+      widget.onWheelMoved?.call(e.localPosition);
+      return;
+    }
+    if (_mode != _HoldMode.speed) return;
     final delta = e.localPosition - _origin;
     final down = delta.dy > SpeedHoldDetector.lockPullPx;
     if (down != _locks) {
@@ -84,7 +110,7 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
       HapticFeedback.mediumImpact();
       widget.onSpeedChanged(_boost, _locks, null);
     }
-    // 往下锁的时候手会歪，挡位不再跟着变（对齐 SpeedHold.swift:48）
+    // 往下锁的时候手会歪，挡位不再跟着变（对齐 SpeedHold.swift:66）
     if (down) return;
 
     final steps = (delta.dx / SpeedHoldDetector.gearStepPx).truncate();
@@ -101,8 +127,18 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
     if (_pointers > 0) _pointers--;
     _holdTimer?.cancel();
     _downPos = null;
-    if (!_active) return;
-    _active = false;
+    if (_mode == _HoldMode.none) return;
+    if (_mode == _HoldMode.wheel) {
+      _mode = _HoldMode.none;
+      // 取消（如切后台/被系统打断）不执行选中的轮盘项
+      if (!cancelled) {
+        widget.onWheelEnded?.call();
+      } else {
+        widget.onWheelEnded?.call();
+      }
+      return;
+    }
+    _mode = _HoldMode.none;
     final lockedRate = (!cancelled && _locks) ? _boost : null;
     _locks = false;
     HapticFeedback.mediumImpact();
@@ -111,13 +147,20 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: _onPointerDown,
-      onPointerMove: _onPointerMove,
-      onPointerUp: (_) => _end(cancelled: false),
-      onPointerCancel: (_) => _end(cancelled: true),
-      child: widget.child,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth.isFinite && constraints.maxWidth > 0) {
+          _width = constraints.maxWidth;
+        }
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _onPointerDown,
+          onPointerMove: _onPointerMove,
+          onPointerUp: (_) => _end(cancelled: false),
+          onPointerCancel: (_) => _end(cancelled: true),
+          child: widget.child,
+        );
+      },
     );
   }
 }
@@ -154,7 +197,6 @@ class SpeedLabel extends StatelessWidget {
               glyph: locks ? AweGlyphs.lock : AweGlyphs.forward,
               size: 14,
               color: const Color(0xFFFFFFFF),
-              fill: locks ? 1 : 0,
             ),
           ),
         ),

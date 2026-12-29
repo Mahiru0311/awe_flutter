@@ -2,7 +2,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../shared/awe_animations.dart';
 import '../../shared/awe_glyphs.dart';
@@ -222,9 +221,8 @@ class _LivePageState extends State<_LivePage> {
                   // 主播信息胶囊（Flexible 防止 360dp 窄屏溢出）
                   Flexible(
                     child: LiquidGlass(
-                      style: LiquidGlassStyle.regular(scheme),
+                      style: AweGlassStyle.regular(scheme),
                       borderRadius: BorderRadius.circular(22),
-                      steadyFrost: true,
                       child: Container(
                         height: 44,
                         padding: EdgeInsets.only(
@@ -343,9 +341,8 @@ class _LivePageState extends State<_LivePage> {
                   const Spacer(),
                   // 在线观众重叠头像（spacing: -9）
                   LiquidGlass(
-                    style: LiquidGlassStyle.regular(scheme),
+                    style: AweGlassStyle.regular(scheme),
                     borderRadius: BorderRadius.circular(22),
-                    steadyFrost: true,
                     child: Container(
                       height: 44,
                       padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -390,13 +387,12 @@ class _LivePageState extends State<_LivePage> {
                   AweGlassPill(
                     height: 44,
                     padding: EdgeInsets.zero,
-                    steadyFrost: true,
                     onTap: () => Navigator.of(context).maybePop(),
                     child: const SizedBox(
                       width: 44,
                       height: 44,
                       child: Center(
-                        child: GlyphIcon(
+                        child: Icon(
                           AweGlyphs.close,
                           size: 16,
                           color: Colors.white,

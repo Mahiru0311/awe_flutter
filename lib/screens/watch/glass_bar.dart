@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -11,19 +12,17 @@ import '../../shared/glass_surface.dart';
 import '../../theme/palette.dart';
 import 'speed_hold.dart';
 
-/// 1:1 复刻 Awe/Feed/GlassBar.swift：画面上唯一的一条液态玻璃控制条
-/// - 从左往右填的亮色 = 播放进度（拖动时亮色由 0.16 提亮到 0.30 并取消线性过渡，紧跟手指）
-/// - 横着拖 = 快进（ScrubTime 20pt 大号高亮时间 + selectionClick 震动 + 平滑缩放切换）；
-///   图集横着拖时按 GlassBar.swift:151-156 公式 `one = min(width / pageCount, width / 4)`
-///   实时驱动 GalleryView 翻图
-/// - **仅上滑**（位移 < -20dp 或上滑速度 < -220）才展开评论区，彻底修复点击进度条任何位置误展开评论区的问题
-/// - 清屏时原地弹簧缩短（精确沿用 SwiftUI 原版宽度：256 / 132 / 44）
-/// - 点赞键独立响应点击，不再被外层 Listener 拦截
+/// 1:1 复刻 Awe/Feed/GlassBar.swift：
+/// - 从左往右填的亮色 = 播放进度（独立 RepaintBoundary 驱动，不重绘玻璃层）
+/// - 横着拖 = 快进（松手才 seek，拖动期间只预览时间）；图集横着拖按 iOS 公式翻图
+/// - **仅上滑**（位移 < -20dp 或上滑速度 < -220）展开评论区；点击玻璃条不再误触面板
+/// - 头像 / 标题 / 点赞 / 倍速胶囊均为独立可点击热区
+/// - 玻璃样式使用 prism_ui 与 FlClash 相同的默认 LiquidGlassStyle.regular
 class GlassBar extends StatefulWidget {
   const GlassBar({
     super.key,
     required this.post,
-    required this.progress,
+    required this.progressListenable,
     required this.playing,
     required this.liked,
     required this.clean,
@@ -33,6 +32,7 @@ class GlassBar extends StatefulWidget {
     required this.onTogglePlay,
     required this.onToggleLike,
     required this.onScrub,
+    required this.onScrubEnd,
     required this.onOpenPanel,
     required this.onExitClean,
     required this.onResetRate,
@@ -40,11 +40,10 @@ class GlassBar extends StatefulWidget {
     this.onGalleryFlip,
     this.galleryIndex = 0,
     this.galleryCount = 4,
-    this.durationOverride,
   });
 
   final Post post;
-  final double progress;
+  final ValueListenable<({double progress, int duration})> progressListenable;
   final bool playing;
   final bool liked;
   final bool clean;
@@ -54,6 +53,7 @@ class GlassBar extends StatefulWidget {
   final VoidCallback onTogglePlay;
   final VoidCallback onToggleLike;
   final ValueChanged<double> onScrub;
+  final ValueChanged<double> onScrubEnd;
   final VoidCallback onOpenPanel;
   final VoidCallback onExitClean;
   final VoidCallback onResetRate;
@@ -61,7 +61,6 @@ class GlassBar extends StatefulWidget {
   final ValueChanged<int>? onGalleryFlip;
   final int galleryIndex;
   final int galleryCount;
-  final int? durationOverride;
 
   @override
   State<GlassBar> createState() => _GlassBarState();
@@ -74,7 +73,6 @@ class _GlassBarState extends State<GlassBar> {
   double _flipDragAccum = 0;
   int _lastFlippedIndex = 0;
   double _dragStartProgress = 0;
-  double _verticalDragAccum = 0;
   double _barWidth = 1;
   int _likePokes = 0;
 
@@ -85,7 +83,6 @@ class _GlassBarState extends State<GlassBar> {
       _scrubValue = null;
       _flips = false;
       _flipDragAccum = 0;
-      _verticalDragAccum = 0;
     }
   }
 
@@ -95,10 +92,9 @@ class _GlassBarState extends State<GlassBar> {
     return 256;
   }
 
-  String _formatSeconds(int total) {
-    final m = total ~/ 60;
-    final s = total % 60;
-    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  int _totalOf(({double progress, int duration}) ps) {
+    if (ps.duration > 0) return ps.duration;
+    return widget.post.durationSeconds > 0 ? widget.post.durationSeconds : 0;
   }
 
   void _handleLike() {
@@ -109,21 +105,15 @@ class _GlassBarState extends State<GlassBar> {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveProgress = (_scrubValue ?? widget.progress).clamp(0.0, 1.0);
-    final resolvedTotal = (widget.durationOverride != null && widget.durationOverride! > 0)
-        ? widget.durationOverride!
-        : widget.post.durationSeconds;
-    final currentSec = (effectiveProgress * resolvedTotal).round();
-    final totalSec = resolvedTotal;
-    final isScrubbing = _scrubValue != null;
+    final scheme = ColorScheme.of(context);
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxW = constraints.maxWidth;
         final targetWidth = widget.clean ? _cleanWidth().clamp(44.0, maxW) : maxW;
         _barWidth = targetWidth;
+        final radius = widget.clean ? 22.0 : 27.0;
 
-        // 移除 AweElasticControl 的 raw onTap：防止点击进度条任意位置或点赞键时误触发 onOpenPanel
         return AweElasticControl(
           pullPastEdges: true,
           maxGrowth: 10,
@@ -135,6 +125,8 @@ class _GlassBarState extends State<GlassBar> {
               height: widget.clean ? 44 : 54,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
+                // 点击空白处只吞掉事件：不再打开评论区（评论区固定为上滑手势）
+                onTap: () {},
                 onHorizontalDragStart: widget.post.isLive
                     ? null
                     : (_) {
@@ -148,8 +140,9 @@ class _GlassBarState extends State<GlassBar> {
                           });
                         } else {
                           setState(() {
-                            _dragStartProgress = widget.progress;
-                            _scrubValue = widget.progress;
+                            _dragStartProgress =
+                                widget.progressListenable.value.progress;
+                            _scrubValue = _dragStartProgress;
                           });
                         }
                       },
@@ -160,13 +153,12 @@ class _GlassBarState extends State<GlassBar> {
                         if (widget.post.isGallery) {
                           if (widget.galleryCount <= 1) return;
                           _flipDragAccum += delta;
-                          // 1:1 对齐 GlassBar.swift:151-156：
-                          // one = min(width / pageCount, width / 4)
                           final one = math.min(
                             _barWidth / widget.galleryCount,
                             _barWidth / 4,
                           );
-                          final step = (_flipDragAccum / math.max(12.0, one)).round();
+                          final step =
+                              (_flipDragAccum / math.max(12.0, one)).round();
                           final target = (_flipOrigin + step)
                               .clamp(0, widget.galleryCount - 1);
                           if (target != _lastFlippedIndex) {
@@ -183,8 +175,12 @@ class _GlassBarState extends State<GlassBar> {
                         widget.onScrub(next);
                       },
                 onHorizontalDragEnd: (_) {
-                  if (_scrubValue != null || _flips) {
+                  if (_scrubValue != null) {
+                    final finalValue = _scrubValue!;
                     HapticFeedback.selectionClick();
+                    widget.onScrubEnd(finalValue);
+                  }
+                  if (_scrubValue != null || _flips) {
                     setState(() {
                       _scrubValue = null;
                       _flips = false;
@@ -192,84 +188,61 @@ class _GlassBarState extends State<GlassBar> {
                     });
                   }
                 },
-                onVerticalDragStart: (_) {
-                  _verticalDragAccum = 0;
-                },
-                onVerticalDragUpdate: (d) {
-                  _verticalDragAccum += d.primaryDelta ?? 0;
-                },
-                onVerticalDragEnd: (d) {
-                  final v = d.primaryVelocity ?? 0;
-                  final pulledUp = _verticalDragAccum < -20 || v < -220;
-                  _verticalDragAccum = 0;
-                  if (pulledUp && !widget.clean) {
-                    widget.onOpenPanel();
+                onHorizontalDragCancel: () {
+                  if (_scrubValue != null || _flips) {
+                    setState(() {
+                      _scrubValue = null;
+                      _flips = false;
+                      _flipDragAccum = 0;
+                    });
                   }
                 },
                 child: AweGlassStyleTween(
-                  style: LiquidGlassStyle(
-                    tint: const Color(0xFF1C1C1E).withValues(alpha: 0.48),
-                    contrast: -0.25,
-                    blur: 3.0,
-                    saturation: 2.0,
-                    brightness: 1.0,
-                    rim: 0.16,
-                    rimWidth: 0.85,
-                    rimTail: 0.12,
-                    rimFocus: 0.8,
-                    rimAdded: 0.18,
-                    hairlineSide: 0.3,
-                  ),
-                  borderRadius: BorderRadius.circular(widget.clean ? 22 : 27),
+                  style: AweGlassStyle.regular(scheme),
+                  borderRadius: BorderRadius.circular(radius),
                   pressed: pressed,
                   glow: glow,
-                  steadyFrost: true,
                   child: Stack(
                     children: [
-                      // 对齐 GlassBar.swift:204-215 BarFill：
-                      // 拖动快进时亮度从 0.16 升至 0.30 且去除线性过渡紧跟手指；平时 250ms 线性推进
+                      // 播放进度填充：独立重绘，不带动外层玻璃
                       if (!widget.post.isLive && !widget.post.isGallery)
                         Positioned.fill(
                           child: ClipRRect(
-                            borderRadius:
-                                BorderRadius.circular(widget.clean ? 22 : 27),
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: AnimatedContainer(
-                                duration: isScrubbing
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 250),
-                                curve: Curves.linear,
-                                width: targetWidth * effectiveProgress,
-                                height: double.infinity,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(
-                                    alpha: isScrubbing ? 0.30 : 0.16,
-                                  ),
-                                ),
+                            borderRadius: BorderRadius.circular(radius),
+                            child: RepaintBoundary(
+                              child: _BarFill(
+                                progress: widget.progressListenable,
+                                scrub: _scrubValue,
                               ),
                             ),
                           ),
                         ),
-                      // 内容切换：倍速按住 / 拖拽快进 / 图集翻页 / 清屏 / 常规（对应 .blurReplace）
+                      // 内容切换：倍速按住 / 拖拽快进 / 图集翻页 / 清屏 / 常规
                       Positioned.fill(
                         child: Padding(
                           padding: EdgeInsets.symmetric(
                             horizontal: widget.clean ? 0 : 10,
                           ),
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 220),
-                            switchInCurve: Curves.easeOutCubic,
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (child, anim) => FadeTransition(
-                              opacity: anim,
-                              child: ScaleTransition(
-                                scale: Tween<double>(begin: 0.94, end: 1.0)
-                                    .animate(anim),
-                                child: child,
-                              ),
-                            ),
-                            child: _buildBarContent(currentSec, totalSec),
+                          child: _BarContent(
+                            post: widget.post,
+                            progress: widget.progressListenable,
+                            scrub: _scrubValue,
+                            flips: _flips,
+                            clean: widget.clean,
+                            boost: widget.boost,
+                            playing: widget.playing,
+                            rate: widget.rate,
+                            locksSpeed: widget.locksSpeed,
+                            liked: widget.liked,
+                            likePokes: _likePokes,
+                            galleryIndex: widget.galleryIndex,
+                            galleryCount: widget.galleryCount,
+                            totalOf: _totalOf,
+                            onTogglePlay: widget.onTogglePlay,
+                            onToggleLike: _handleLike,
+                            onExitClean: widget.onExitClean,
+                            onResetRate: widget.onResetRate,
+                            onAuthorTap: widget.onAuthorTap,
                           ),
                         ),
                       ),
@@ -283,24 +256,161 @@ class _GlassBarState extends State<GlassBar> {
       },
     );
   }
+}
 
-  Widget _buildBarContent(int currentSec, int totalSec) {
-    if (widget.boost != null) {
-      return Center(
-        key: const ValueKey('speed'),
-        child: SpeedLabel(speed: widget.boost!, locks: widget.locksSpeed),
+/// 进度条填充。只监听进度 ValueNotifier，不重建整条 GlassBar。
+class _BarFill extends StatelessWidget {
+  const _BarFill({required this.progress, required this.scrub});
+
+  final ValueListenable<({double progress, int duration})> progress;
+  final double? scrub;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<({double progress, int duration})>(
+      valueListenable: progress,
+      builder: (context, ps, _) {
+        final target = (scrub ?? ps.progress).clamp(0.0, 1.0);
+        return TweenAnimationBuilder<double>(
+          tween: Tween(end: target),
+          duration: scrub == null
+              ? const Duration(milliseconds: 250)
+              : Duration.zero,
+          curve: Curves.linear,
+          builder: (context, v, _) {
+            return Align(
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: v.clamp(0.0, 1.0),
+                heightFactor: 1,
+                child: ColoredBox(
+                  color: Colors.white.withValues(alpha: scrub != null ? 0.30 : 0.16),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _BarContent extends StatelessWidget {
+  const _BarContent({
+    required this.post,
+    required this.progress,
+    required this.scrub,
+    required this.flips,
+    required this.clean,
+    required this.boost,
+    required this.playing,
+    required this.rate,
+    required this.locksSpeed,
+    required this.liked,
+    required this.likePokes,
+    required this.galleryIndex,
+    required this.galleryCount,
+    required this.totalOf,
+    required this.onTogglePlay,
+    required this.onToggleLike,
+    required this.onExitClean,
+    required this.onResetRate,
+    required this.onAuthorTap,
+  });
+
+  final Post post;
+  final ValueListenable<({double progress, int duration})> progress;
+  final double? scrub;
+  final bool flips;
+  final bool clean;
+  final double? boost;
+  final bool playing;
+  final double rate;
+  final bool locksSpeed;
+  final bool liked;
+  final int likePokes;
+  final int galleryIndex;
+  final int galleryCount;
+  final int Function(({double progress, int duration})) totalOf;
+  final VoidCallback onTogglePlay;
+  final VoidCallback onToggleLike;
+  final VoidCallback onExitClean;
+  final VoidCallback onResetRate;
+  final VoidCallback? onAuthorTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final key = boost != null
+        ? const ValueKey('speed')
+        : scrub != null
+            ? const ValueKey('scrub')
+            : flips && post.isGallery
+                ? const ValueKey('flips')
+                : clean
+                    ? const ValueKey('clean')
+                    : ValueKey('normal-${post.id}');
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
+          child: child,
+        ),
+      ),
+      child: KeyedSubtree(
+        key: key,
+        child: _buildContent(),
+      ),
+    );
+  }
+
+  Widget _buildContent() {
+    if (boost != null) {
+      return Center(child: SpeedLabel(speed: boost!, locks: locksSpeed));
+    }
+    if (scrub != null) {
+      return ValueListenableBuilder<({double progress, int duration})>(
+        valueListenable: progress,
+        builder: (context, ps, _) {
+          final total = totalOf(ps);
+          final current = (scrub! * total).round();
+          return Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AweNumericText(
+                  _formatSeconds(current),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  ' / ${_formatSeconds(total)}',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.6),
+                    fontSize: 20,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       );
     }
-
-    if (_scrubValue != null) {
-      // 1:1 复刻 GlassBar.swift:234-247 ScrubTime：拖动时大号 20pt 当前时间 + 60% 透明总时长
+    if (flips && post.isGallery) {
       return Center(
-        key: const ValueKey('scrub'),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             AweNumericText(
-              _formatSeconds(currentSec),
+              '${galleryIndex + 1}',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 20,
@@ -308,7 +418,7 @@ class _GlassBarState extends State<GlassBar> {
               ),
             ),
             Text(
-              ' / ${_formatSeconds(totalSec)}',
+              ' / $galleryCount',
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.6),
                 fontSize: 20,
@@ -320,43 +430,13 @@ class _GlassBarState extends State<GlassBar> {
         ),
       );
     }
-
-    if (_flips && widget.post.isGallery) {
-      return Center(
-        key: const ValueKey('flips'),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AweNumericText(
-              '${widget.galleryIndex + 1}',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            Text(
-              ' / ${widget.galleryCount}',
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.6),
-                fontSize: 20,
-                fontWeight: FontWeight.w500,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (widget.clean) {
+    if (clean) {
       return Row(
-        key: const ValueKey('clean'),
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: widget.onExitClean,
+            onTap: onExitClean,
             child: const SizedBox(
               width: 40,
               height: 40,
@@ -369,31 +449,45 @@ class _GlassBarState extends State<GlassBar> {
               ),
             ),
           ),
-          if (!widget.post.isLive) ...[
+          if (!post.isLive) ...[
             const SizedBox(width: 4),
-            AweNumericText(
-              widget.post.isGallery
-                  ? '${widget.galleryIndex + 1}/${widget.galleryCount}'
-                  : '${_formatSeconds(currentSec)}/${_formatSeconds(totalSec)}',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-              ),
+            ValueListenableBuilder<({double progress, int duration})>(
+              valueListenable: progress,
+              builder: (context, ps, _) {
+                final total = totalOf(ps);
+                if (post.isGallery) {
+                  return AweNumericText(
+                    '${galleryIndex + 1}/$galleryCount',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  );
+                }
+                final current = (ps.progress.clamp(0.0, 1.0) * total).round();
+                return AweNumericText(
+                  '${_formatSeconds(current)}/${_formatSeconds(total)}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                );
+              },
             ),
-            if (!widget.post.isGallery) ...[
+            if (!post.isGallery) ...[
               const SizedBox(width: 4),
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: widget.onTogglePlay,
+                onTap: onTogglePlay,
                 child: SizedBox(
                   width: 40,
                   height: 40,
                   child: Center(
                     child: AweSymbolReplace(
-                      glyph: widget.playing ? AweGlyphs.pause : AweGlyphs.play,
+                      glyph: playing ? AweGlyphs.pause : AweGlyphs.play,
                       size: 15,
-                      fill: 1,
                       color: Colors.white,
                     ),
                   ),
@@ -406,12 +500,11 @@ class _GlassBarState extends State<GlassBar> {
     }
 
     return Row(
-      key: ValueKey('normal-${widget.post.id}'),
       children: [
         GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: widget.onAuthorTap,
-          child: AweAvatar(author: widget.post.author, size: 36),
+          onTap: onAuthorTap,
+          child: AweAvatar(author: post.author, size: 36),
         ),
         const SizedBox(width: 11),
         Expanded(
@@ -420,7 +513,7 @@ class _GlassBarState extends State<GlassBar> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                widget.post.author.name,
+                post.author.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -430,7 +523,7 @@ class _GlassBarState extends State<GlassBar> {
                 ),
               ),
               Text(
-                '${widget.post.publishedLabel} · ${widget.post.place}',
+                '${post.publishedLabel} · ${post.place}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -441,36 +534,19 @@ class _GlassBarState extends State<GlassBar> {
             ],
           ),
         ),
-        if (!widget.post.isLive && !widget.post.isGallery)
+        if (!post.isLive && !post.isGallery)
           Padding(
             padding: const EdgeInsets.only(right: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AweNumericText(
-                  _formatSeconds(currentSec),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  '/${_formatSeconds(totalSec)}',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.6),
-                    fontSize: 12,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
+            child: _PlayedTime(
+              progress: progress,
+              totalOf: totalOf,
             ),
           ),
-        if (widget.post.isGallery)
+        if (post.isGallery)
           Padding(
             padding: const EdgeInsets.only(right: 4),
             child: AweNumericText(
-              '${widget.galleryIndex + 1}/${widget.galleryCount}',
+              '${galleryIndex + 1}/$galleryCount',
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.78),
                 fontSize: 12,
@@ -478,13 +554,12 @@ class _GlassBarState extends State<GlassBar> {
               ),
             ),
           ),
-        // 锁定的倍速胶囊（对齐 GlassBar.swift:69，点一下恢复 1×）
-        if (widget.rate != 1.0)
+        if (rate != 1.0)
           Padding(
             padding: const EdgeInsets.only(right: 2),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: widget.onResetRate,
+              onTap: onResetRate,
               child: SizedBox(
                 height: 44,
                 child: Center(
@@ -499,7 +574,7 @@ class _GlassBarState extends State<GlassBar> {
                         vertical: 4,
                       ),
                       child: AweNumericText(
-                        SpeedLabel.format(widget.rate),
+                        SpeedLabel.format(rate),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 12,
@@ -512,20 +587,20 @@ class _GlassBarState extends State<GlassBar> {
               ),
             ),
           ),
-        // 点赞：48×48 热区 + 独立响应点击（对齐 GlassBar.swift:80-89）
         GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: _handleLike,
+          onTap: onToggleLike,
           child: SizedBox(
             width: 46,
             height: 48,
             child: Center(
               child: AweSymbolReplace(
-                glyph: AweGlyphs.heart,
+                glyph: AweGlyphs.heartOutline,
+                activeGlyph: AweGlyphs.heart,
+                active: liked,
                 size: 22,
-                fill: widget.liked ? 1 : 0,
-                bounceValue: _likePokes,
-                color: widget.liked ? AweColors.brand : Colors.white,
+                bounceValue: likePokes,
+                color: liked ? AweColors.brand : Colors.white,
               ),
             ),
           ),
@@ -533,4 +608,54 @@ class _GlassBarState extends State<GlassBar> {
       ],
     );
   }
+}
+
+/// 已播 / 总时长：只跟随进度 ValueNotifier 重绘这一小块。
+class _PlayedTime extends StatelessWidget {
+  const _PlayedTime({required this.progress, required this.totalOf});
+
+  final ValueListenable<({double progress, int duration})> progress;
+  final int Function(({double progress, int duration})) totalOf;
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: ValueListenableBuilder<({double progress, int duration})>(
+        valueListenable: progress,
+        builder: (context, ps, _) {
+          final total = totalOf(ps);
+          if (total <= 0) return const SizedBox.shrink();
+          final current = (ps.progress.clamp(0.0, 1.0) * total).round();
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _formatSeconds(current),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              Text(
+                '/${_formatSeconds(total)}',
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.6),
+                  fontSize: 12,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+String _formatSeconds(int total) {
+  final m = total ~/ 60;
+  final s = total % 60;
+  return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
 }

@@ -2,7 +2,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../app/router.dart';
@@ -30,10 +29,16 @@ class _LoginScreenState extends State<LoginScreen> {
   Timer? _poll;
   bool _loading = true;
   bool _done = false;
+  bool _confirming = false;
+  bool _baselineReady = false;
+  String? _baseline;
 
   @override
   void initState() {
     super.initState();
+    // 对齐 DYLoginPage.swift:41-66：记录打开登录页时已有的 sessionid，
+    // 过期的旧 cookie 不会自己消失，只认「换了一个新的 sessionid」才算这次登录成功
+    WidgetsBinding.instance.addPostFrameCallback((_) => _captureBaseline());
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(AppFeed.userAgent)
@@ -56,24 +61,31 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  Future<void> _captureBaseline() async {
+    if (!mounted) return;
+    final bridge = RouterScope.of(context).bridge;
+    _baseline = await bridge.sessionId();
+    _baselineReady = true;
+  }
+
   Future<void> _checkSession() async {
-    if (_done || !mounted) return;
+    if (_done || !mounted || !_baselineReady || _confirming) return;
+    _confirming = true;
     try {
-      final result = await _controller.runJavaScriptReturningResult(
-        "(document.cookie || '').includes('sessionid') ? '1' : '0'",
-      );
-      final raw = result.toString().replaceAll('"', '').trim();
-      if (raw == '1') {
-        _done = true;
-        _poll?.cancel();
-        HapticFeedback.mediumImpact();
-        if (!mounted) return;
-        final router = RouterScope.of(context);
-        await router.onLoginSuccess();
-        if (mounted) Navigator.of(context).maybePop();
-      }
+      final router = RouterScope.of(context);
+      final current = await router.bridge.sessionId();
+      // Cookie jar 里只有出现与打开时不同的新 sessionid 才算登录成功
+      if (current == null || current == _baseline) return;
+      if (!mounted || _done) return;
+      _done = true;
+      _poll?.cancel();
+      HapticFeedback.mediumImpact();
+      await router.onLoginSuccess();
+      if (mounted) Navigator.of(context).maybePop();
     } catch (_) {
       // 页面跳转中忽略瞬时异常
+    } finally {
+      _confirming = false;
     }
   }
 
@@ -116,7 +128,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   children: [
                     BarItemPresence(
                       child: AweGlassPill(
-  steadyFrost: true,
                         height: 44,
                         padding: EdgeInsets.zero,
                         onTap: () => Navigator.of(context).maybePop(),
@@ -124,7 +135,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           width: 44,
                           height: 44,
                           child: Center(
-                            child: GlyphIcon(
+                            child: Icon(
                               AweGlyphs.back,
                               size: 20,
                               color: scheme.onSurface,
@@ -150,7 +161,6 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(width: 10),
                     BarItemPresence(
                       child: AweGlassPill(
-  steadyFrost: true,
                         height: 44,
                         padding: EdgeInsets.zero,
                         onTap: () => _controller.loadRequest(Uri.parse(_loginUrl)),
@@ -158,7 +168,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           width: 44,
                           height: 44,
                           child: Center(
-                            child: GlyphIcon(
+                            child: Icon(
                               AweGlyphs.refresh,
                               size: 18,
                               color: scheme.onSurface,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import '../../app/models.dart';
 import '../../app/router.dart';
 import '../../shared/awe_animations.dart';
 import '../../shared/awe_glyphs.dart';
@@ -27,7 +27,17 @@ class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
 
-  final List<String> _history = ['东京夜景', '手冲咖啡', 'FlClash 液态玻璃', '北海道自驾'];
+  // 搜索状态（对齐 iOS SearchScreen：提交后进入结果墙，清空输入返回首页）
+  String _query = '';
+  List<Post> _results = const [];
+  bool _searching = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  String _cursor = '0';
+  int _searchEpoch = 0;
+  bool _searchFailed = false;
+
+  static const _defaultHistory = ['东京夜景', '手冲咖啡', 'FlClash 液态玻璃', '北海道自驾'];
   static const _allGuesses = [
     '液态玻璃着色器',
     '慢门扫街参数',
@@ -98,7 +108,16 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _onFieldChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    // 清空输入 → 回到搜索首页并重置结果
+    if (_controller.text.trim().isEmpty && _query.isNotEmpty) {
+      _query = '';
+      _results = const [];
+      _searching = false;
+      _searchFailed = false;
+      _searchEpoch++;
+    }
+    setState(() {});
   }
 
   @override
@@ -110,24 +129,100 @@ class _SearchScreenState extends State<SearchScreen> {
     super.dispose();
   }
 
-  void _submit(String word) {
+  Future<void> _submit(String word) async {
     final trimmed = word.trim();
     if (trimmed.isEmpty) return;
     _controller.text = trimmed;
     _focusNode.unfocus();
+    final router = RouterScope.of(context, listen: false);
+    router.addSearchHistory(trimmed);
+    final epoch = ++_searchEpoch;
     setState(() {
-      _history.remove(trimmed);
-      _history.insert(0, trimmed);
-      if (_history.length > 8) _history.removeLast();
+      _query = trimmed;
+      _results = const [];
+      _searching = true;
+      _searchFailed = false;
+      _hasMore = false;
+      _cursor = '0';
     });
-    RouterScope.of(context).showNotice('搜索：$trimmed（待接入 AweCore）');
+    final bridge = router.bridge;
+    if (!bridge.isReady) {
+      if (mounted && epoch == _searchEpoch) {
+        setState(() {
+          _searching = false;
+          _searchFailed = true;
+        });
+      }
+      router.showNotice('签名页尚未就绪，请稍后重试');
+      return;
+    }
+    try {
+      final page = await bridge.searchGeneral(trimmed);
+      if (!mounted || epoch != _searchEpoch) return;
+      setState(() {
+        _results = page.items;
+        _cursor = page.cursor;
+        _hasMore = page.hasMore && page.items.isNotEmpty;
+        _searching = false;
+        _searchFailed = false;
+      });
+      if (page.items.isEmpty && !bridge.isLoggedIn) {
+        router.showNotice('登录后可搜索更多抖音内容');
+      }
+    } catch (e) {
+      if (!mounted || epoch != _searchEpoch) return;
+      setState(() {
+        _searching = false;
+        _searchFailed = true;
+      });
+      router.showNotice('搜索失败，请检查网络或登录状态');
+    }
+  }
+
+  Future<void> _loadMoreResults() async {
+    if (_loadingMore || !_hasMore || _query.isEmpty) return;
+    final router = RouterScope.of(context, listen: false);
+    final epoch = _searchEpoch;
+    setState(() => _loadingMore = true);
+    try {
+      final page =
+          await router.bridge.searchGeneral(_query, cursor: _cursor);
+      if (!mounted || epoch != _searchEpoch) return;
+      final existing = _results.map((p) => p.id).toSet();
+      final fresh = page.items.where((p) => existing.add(p.id)).toList();
+      setState(() {
+        _results = [..._results, ...fresh];
+        _cursor = page.cursor;
+        _hasMore = page.hasMore && fresh.isNotEmpty;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted && epoch == _searchEpoch) {
+        setState(() => _loadingMore = false);
+      }
+    }
+  }
+
+  void _resetSearch() {
+    _searchEpoch++;
+    _controller.clear();
+    _focusNode.unfocus();
+    setState(() {
+      _query = '';
+      _results = const [];
+      _searching = false;
+      _searchFailed = false;
+      _hasMore = false;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = ColorScheme.of(context);
+    final router = RouterScope.of(context);
     final topPad = MediaQuery.paddingOf(context).top;
     final active = _focusNode.hasFocus || _controller.text.isNotEmpty;
+    final showResults = _query.isNotEmpty;
 
     return Surface(
       color: AweColors.page(context),
@@ -139,6 +234,9 @@ class _SearchScreenState extends State<SearchScreen> {
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth >= 800;
                   final pad = EdgeInsets.fromLTRB(16, topPad + 72, 16, 28);
+                  if (showResults) {
+                    return _buildResults(scheme, router, pad, wide: wide);
+                  }
                   if (wide) {
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -148,7 +246,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           child: ListView(
                             padding: pad,
                             children: [
-                              _buildHistory(scheme),
+                              _buildHistory(scheme, router),
                               _buildGuesses(scheme, count: 8),
                               const SizedBox(height: 12),
                               Text(
@@ -160,7 +258,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              CardWall(posts: RouterScope.of(context).posts.take(4).toList()),
+                              CardWall(posts: router.posts.take(4).toList()),
                             ],
                           ),
                         ),
@@ -176,7 +274,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   return ListView(
                     padding: pad,
                     children: [
-                      _buildHistory(scheme),
+                      _buildHistory(scheme, router),
                       _buildGuesses(scheme, count: 6),
                       const SizedBox(height: 8),
                       _buildHotBoards(scheme),
@@ -197,7 +295,6 @@ class _SearchScreenState extends State<SearchScreen> {
                 children: [
                   BarItemPresence(
                     child: AweGlassPill(
-  steadyFrost: true,
                       height: 44,
                       padding: EdgeInsets.zero,
                       onTap: () => Navigator.of(context).maybePop(),
@@ -205,7 +302,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         width: 44,
                         height: 44,
                         child: Center(
-                          child: GlyphIcon(
+                          child: Icon(
                             AweGlyphs.back,
                             size: 20,
                             color: scheme.onSurface,
@@ -218,7 +315,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   Expanded(
                     child: GooSurface(
                       glass: LiquidGlassScope.of(context)
-                          ? LiquidGlassStyle.pill(scheme)
+                          ? AweGlassStyle.pill(scheme)
                           : null,
                       color: scheme.brightness == Brightness.dark
                           ? const Color(0x99252836)
@@ -250,15 +347,12 @@ class _SearchScreenState extends State<SearchScreen> {
                                           child: GooPane(
                                             child: GestureDetector(
                                               behavior: HitTestBehavior.opaque,
-                                              onTap: () {
-                                                _controller.clear();
-                                                _focusNode.unfocus();
-                                              },
+                                              onTap: _resetSearch,
                                               child: SizedBox(
                                                 width: 44,
                                                 height: 44,
                                                 child: Center(
-                                                  child: GlyphIcon(
+                                                  child: Icon(
                                                     AweGlyphs.close,
                                                     size: 18,
                                                     color: scheme.onSurface,
@@ -282,7 +376,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                       ),
                                       child: Row(
                                         children: [
-                                          GlyphIcon(
+                                          Icon(
                                             AweGlyphs.search,
                                             size: 18,
                                             color: scheme.onSurfaceVariant,
@@ -324,8 +418,178 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _buildHistory(ColorScheme scheme) {
-    if (_history.isEmpty) return const SizedBox.shrink();
+  Widget _buildResults(
+    ColorScheme scheme,
+    AppRouter router,
+    EdgeInsets pad, {
+    required bool wide,
+  }) {
+    if (_searching) {
+      return ListView(
+        padding: pad,
+        children: [
+          const SizedBox(height: 80),
+          Center(
+            child: Text(
+              '正在搜索「$_query」…',
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 14),
+            ),
+          ),
+        ],
+      );
+    }
+    if (_results.isEmpty) {
+      return ListView(
+        padding: pad,
+        children: [
+          const SizedBox(height: 72),
+          Center(
+            child: Column(
+              children: [
+                Icon(
+                  AweGlyphs.search,
+                  size: 36,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  _searchFailed ? '搜索失败' : '没有找到「$_query」相关结果',
+                  style: TextStyle(
+                    color: scheme.onSurface,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _searchFailed
+                      ? '请检查网络或稍后重试'
+                      : (router.isLoggedIn
+                          ? '换个关键词试试'
+                          : '登录抖音后可搜索更多内容'),
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AweGlassPill(
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      style: AweGlassStyle.regular(scheme),
+                      onTap: () => _submit(_query),
+                      child: Text(
+                        '重新搜索',
+                        style: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (!router.isLoggedIn) ...[
+                      const SizedBox(width: 10),
+                      AweGlassPill(
+                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        style: AweGlassStyle.regular(scheme),
+                        onTap: () => router.open(AppRoute.login),
+                        child: Text(
+                          '去登录',
+                          style: TextStyle(
+                            color: scheme.onSurface,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    final header = Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+      child: Text(
+        '「$_query」的搜索结果 · ${_results.length} 条',
+        style: TextStyle(
+          color: scheme.onSurfaceVariant,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+    final body = CardWall(
+      posts: _results,
+      onBeforeOpen: router.setResumeIndex,
+    );
+    final footer = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      child: Center(
+        child: _hasMore
+            ? AweGlassPill(
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                style: AweGlassStyle.regular(scheme),
+                onTap: _loadMoreResults,
+                child: Text(
+                  _loadingMore ? '正在加载…' : '加载更多',
+                  style: TextStyle(
+                    color: scheme.onSurface,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              )
+            : Text(
+                '没有更多了',
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 12.5,
+                ),
+              ),
+      ),
+    );
+
+    if (wide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: ListView(
+              padding: pad,
+              children: [header, body, footer],
+            ),
+          ),
+          SizedBox(
+            width: 320,
+            child: ListView(
+              padding: pad,
+              children: [_buildHotBoards(scheme)],
+            ),
+          ),
+        ],
+      );
+    }
+    return ListView(
+      padding: pad,
+      children: [header, body, footer],
+    );
+  }
+
+  Widget _buildHistory(ColorScheme scheme, AppRouter router) {
+    final history = router.searchHistory.isEmpty
+        ? _defaultHistory
+        : router.searchHistory;
+    if (history.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -344,14 +608,14 @@ class _SearchScreenState extends State<SearchScreen> {
               behavior: HitTestBehavior.opaque,
               onTap: () {
                 HapticFeedback.lightImpact();
-                setState(_history.clear);
+                router.clearSearchHistory();
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    GlyphIcon(
+                    Icon(
                       AweGlyphs.trash,
                       size: 13.5,
                       color: scheme.onSurfaceVariant,
@@ -371,7 +635,7 @@ class _SearchScreenState extends State<SearchScreen> {
           ],
         ),
         _WordGrid(
-          words: _history.take(6).toList(),
+          words: history.take(6).toList(),
           onTap: _submit,
           textColor: scheme.onSurface,
         ),

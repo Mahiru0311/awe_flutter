@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'glass_surface.dart';
 
 /// 1:1 对应 Awe 的 .contentTransition(.symbolEffect(.replace))
@@ -10,17 +9,21 @@ class AweSymbolReplace extends StatefulWidget {
   const AweSymbolReplace({
     super.key,
     required this.glyph,
+    this.activeGlyph,
+    this.active = false,
     this.size = 20,
     this.color,
-    this.fill = 0,
     this.bounceValue = 0,
     this.duration = const Duration(milliseconds: 220),
   });
 
-  final Glyph glyph;
+  final IconData glyph;
+
+  /// 选中态图标（如未点赞用 heart 描边、已点赞用 heart.fill）
+  final IconData? activeGlyph;
+  final bool active;
   final double size;
   final Color? color;
-  final double fill;
   final int bounceValue;
   final Duration duration;
 
@@ -70,12 +73,11 @@ class _AweSymbolReplaceState extends State<AweSymbolReplace>
           ),
         ),
         child: KeyedSubtree(
-          key: ValueKey('${identityHashCode(widget.glyph)}_${widget.fill}_${widget.color?.toARGB32()}'),
-          child: GlyphIcon(
-            widget.glyph,
+          key: ValueKey('${identityHashCode(widget.active ? (widget.activeGlyph ?? widget.glyph) : widget.glyph)}_${widget.color?.toARGB32()}'),
+          child: Icon(
+            widget.active ? (widget.activeGlyph ?? widget.glyph) : widget.glyph,
             size: widget.size,
             color: widget.color,
-            fill: widget.fill,
           ),
         ),
       ),
@@ -175,7 +177,7 @@ class AweSpinGlyph extends StatefulWidget {
     this.color,
   });
 
-  final Glyph glyph;
+  final IconData glyph;
   final int trigger;
   final double size;
   final Color? color;
@@ -213,7 +215,7 @@ class _AweSpinGlyphState extends State<AweSpinGlyph>
         angle: Curves.easeOutCubic.transform(_spin.value) * math.pi * 2,
         child: child,
       ),
-      child: GlyphIcon(
+      child: Icon(
         widget.glyph,
         size: widget.size,
         color: widget.color,

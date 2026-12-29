@@ -31,6 +31,10 @@ abstract final class AweColors {
   /// AccentColor.colorset: red 0.996, green 0.173, blue 0.333
   static const Color brand = Color(0xFFFE2C55);
 
+  /// iOS systemBlue：设置页等系统按钮/操作使用蓝色（搭配 prism 液态玻璃）
+  static const Color blue = Color(0xFF0A84FF);
+  static const Color blueLight = Color(0xFF007AFF);
+
   /// LaunchBackground.colorset
   static const Color launchBackground = Color(0xFF161823);
 
@@ -45,6 +49,10 @@ abstract final class AweColors {
 
   static Color ink(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark ? inkDark : inkLight;
+
+  /// 设置页等系统按钮的蓝色（深色 #0A84FF / 浅色 #007AFF），对齐 iOS systemBlue
+  static Color blueOf(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? blue : blueLight;
 }
 
 /// 基于 prism_ui.ColorScheme 构建 Awe 1:1 主题，完全不引入 Material
@@ -87,11 +95,12 @@ abstract final class AweTheme {
         onSurface: AweColors.inkDark,
         surfaceContainerLowest: AweColors.groupedDark,
         surfaceContainerLow: AweColors.pageDark,
-        // 对齐 FlClash / iOS 27 深色液态玻璃：prism_ui 的 _darkGlassTint 基于 surfaceContainer 提亮 7 个色阶，
-        // 使用中性深灰可避免玻璃呈现浑浊蓝灰，同时保留页面背景的墨蓝层次。
-        surfaceContainer: const Color(0xFF1C1C1E),
-        surfaceContainerHigh: const Color(0xFF2C2C2E),
-        surfaceContainerHighest: const Color(0xFF3A3A3C),
+        // 浅色与深色液态玻璃分开取值：prism_ui 的 LiquidGlassStyle.regular/pill 在深色下以
+        // surfaceContainer 提亮 7 个色阶作为玻璃底色，必须用与墨蓝页面同色系的卡片色
+        // （Awe iOS card #1D1F2A / #262938 / #313548），否则深色玻璃会发灰、发脏。
+        surfaceContainer: AweColors.cardDark,
+        surfaceContainerHigh: const Color(0xFF262938),
+        surfaceContainerHighest: const Color(0xFF313548),
         onSurfaceVariant: AweColors.inkDark.withValues(alpha: 0.62),
         outlineVariant: AweColors.inkDark.withValues(alpha: 0.12),
       ),

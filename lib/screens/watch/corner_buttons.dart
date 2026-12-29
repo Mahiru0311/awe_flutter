@@ -2,7 +2,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../shared/awe_animations.dart';
 import '../../shared/awe_glyphs.dart';
@@ -17,7 +16,7 @@ class ToolStripItem {
   });
 
   final String title;
-  final Glyph glyph;
+  final IconData glyph;
   final VoidCallback onTap;
 }
 
@@ -34,14 +33,19 @@ class CornerButtons extends StatefulWidget {
     required this.onSecondaryTap,
     this.badge = 0,
     this.visible = true,
+    this.onOpenChanged,
+    this.closeSignal = 0,
   });
 
   final List<ToolStripItem> tools;
-  final Glyph secondaryGlyph;
+  final IconData secondaryGlyph;
   final String secondaryLabel;
   final VoidCallback onSecondaryTap;
   final int badge;
   final bool visible;
+  final ValueChanged<bool>? onOpenChanged;
+  /// 父级点外部区域收起工具条：递增该值即可
+  final int closeSignal;
 
   static const double width = 50;
   static const double height = 104;
@@ -65,7 +69,45 @@ class _CornerButtonsState extends State<CornerButtons> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(CornerButtons oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.closeSignal != widget.closeSignal) {
+      close();
+      return;
+    }
+    if (!widget.visible && (_isOpen || _isHolding)) {
+      _holdTimer?.cancel();
+      _isOpen = false;
+      _isHolding = false;
+      _targetIndex = null;
+      _downPos = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        widget.onOpenChanged?.call(false);
+      });
+    }
+  }
+
+  void _notifyOpen(bool open) {
+    widget.onOpenChanged?.call(open);
+  }
+
+  /// 强制收起（父级点击外部区域时调用）
+  void close() {
+    _holdTimer?.cancel();
+    _downPos = null;
+    if (_isOpen || _isHolding) {
+      setState(() {
+        _isOpen = false;
+        _isHolding = false;
+        _targetIndex = null;
+      });
+    }
+  }
+
   int? _pointedFromDelta(Offset delta) {
+    // 对齐 ToolStrip.swift：手指横向偏出按钮中心 110dp 外视为取消
+    if (delta.dx.abs() >= 110) return null;
     // 工具条向上展开：从按钮中心(26) + 间距(10) + 底边(1) = 37dp 起算
     final up = -delta.dy - 37;
     if (up < 0) return null;
@@ -116,12 +158,15 @@ class _CornerButtonsState extends State<CornerButtons> {
         _targetIndex = null;
         _isOpen = false;
       });
+      _notifyOpen(false);
       if (picked != null) {
         widget.tools[picked].onTap();
       }
     } else {
       HapticFeedback.lightImpact();
-      setState(() => _isOpen = !_isOpen);
+      final next = !_isOpen;
+      setState(() => _isOpen = next);
+      _notifyOpen(next);
     }
   }
 
@@ -133,6 +178,7 @@ class _CornerButtonsState extends State<CornerButtons> {
         _isHolding = false;
         _targetIndex = null;
       });
+      _notifyOpen(false);
     }
   }
 
@@ -180,16 +226,21 @@ class _CornerButtonsState extends State<CornerButtons> {
                       ),
                     ),
                   TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0.72, end: 1.0),
+                    tween: Tween(begin: 0.0, end: 1.0),
                     duration: const Duration(milliseconds: 300),
                     curve: AweMotion.springCurve(AweMotion.droplet),
-                    builder: (context, scale, child) => Transform.scale(
-                      scale: scale,
-                      alignment: Alignment.bottomCenter,
-                      child: child,
+                    builder: (context, t, child) => ClipRect(
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        heightFactor: t.clamp(0.02, 1.0),
+                        child: Transform.scale(
+                          scale: 0.86 + 0.14 * t,
+                          alignment: Alignment.bottomCenter,
+                          child: child,
+                        ),
+                      ),
                     ),
                     child: AweGlassSurface(
-  steadyFrost: true,
                       borderRadius: BorderRadius.circular(24),
                       child: SizedBox(
                         width: CornerButtons._stripWidth,
@@ -221,13 +272,14 @@ class _CornerButtonsState extends State<CornerButtons> {
                                     behavior: HitTestBehavior.opaque,
                                     onTap: () {
                                       setState(() => _isOpen = false);
+                                      _notifyOpen(false);
                                       widget.tools[i].onTap();
                                     },
                                     child: SizedBox(
                                       width: CornerButtons._stripWidth,
                                       height: CornerButtons._cellHeight,
                                       child: Center(
-                                        child: GlyphIcon(
+                                        child: Icon(
                                           widget.tools[i].glyph,
                                           size: 19,
                                           color: _targetIndex == i
@@ -250,9 +302,8 @@ class _CornerButtonsState extends State<CornerButtons> {
 
           // 右下角 50×104 竖排双键液态玻璃胶囊（CornerButtons.swift）
           LiquidGlass(
-            style: LiquidGlassStyle.regular(scheme),
+            style: AweGlassStyle.regular(scheme),
             borderRadius: BorderRadius.circular(25),
-            steadyFrost: true,
             child: SizedBox(
               width: CornerButtons.width,
               height: CornerButtons.height,
@@ -285,7 +336,7 @@ class _CornerButtonsState extends State<CornerButtons> {
                       child: Stack(
                         alignment: Alignment.center,
                         children: [
-                          GlyphIcon(
+                          Icon(
                             widget.secondaryGlyph,
                             size: 18,
                             color: Colors.white,

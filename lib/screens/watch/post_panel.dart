@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../app/models.dart';
 import '../../app/router.dart';
@@ -12,12 +12,14 @@ import '../../shared/awe_glyphs.dart';
 import '../../shared/glass_surface.dart';
 import '../../theme/palette.dart';
 
-/// 1:1 复刻 Awe/Feed/WatchScreen.swift + PostPanel.swift + iOS 实机图三：
-/// - 挂载在 WatchScreen 同一个 AweGlassHost Stack 中，直接从底部 GlassBar（h: 54, r: 27）
-///   原地使用 AweMotion.travel 弹簧长高到 62% 屏高（r: 32）；
-/// - 改用 LiquidGlassFade 代替普通 Opacity，避免裁断 liquid_glass.frag 实时折射；
-/// - 完整复刻 iOS 评论区结构：作者行 + 正文 + 点赞/收藏/分享/... 动作条 +
-///   评论数与点赞心形 + 底部固定玻璃输入条（图片 / 说点什么 / @ / 表情）。
+/// 1:1 复刻 Awe/Feed/PostPanel.swift + CommentsModel.swift + Composer.swift：
+/// - 从底部 GlassBar 原地长出到 62% 屏高（r: 32），再用上拉到 90%，全程 prism 弹簧驱动
+///   （放慢到 560ms 的 droplet 弹簧：先长出高度、再淡入内容，不是生硬的一帧弹出）；
+/// - 评论真实分页（cursor / hasMore 触底加载）、楼中楼展开收起、点赞局部更新计数；
+/// - 长按评论交给 prism_ui 的 ContextMenuRegion（与 FlClash 同款 AnchoredPopupRoute +
+///   PopupMenu 玻璃菜单，按压点长出），菜单项：复制 / 回复 / 删除；
+/// - 底部三件套悬浮液态玻璃输入条：未登录先引导登录，支持 @好友、表情占位、发送后即时插入；
+/// - 面板跟键盘抬起（viewInsets）避让。
 class PostPanelOverlay extends StatefulWidget {
   const PostPanelOverlay({
     super.key,
@@ -27,6 +29,7 @@ class PostPanelOverlay extends StatefulWidget {
     required this.onClose,
     required this.liked,
     required this.onToggleLike,
+    this.pull,
   });
 
   final bool visible;
@@ -36,37 +39,89 @@ class PostPanelOverlay extends StatefulWidget {
   final bool liked;
   final VoidCallback onToggleLike;
 
+  /// 底部上滑手势的实时进度（0~1），面板跟手长高，松手后弹簧接续展开
+  final ValueListenable<double>? pull;
+
   @override
   State<PostPanelOverlay> createState() => _PostPanelOverlayState();
 }
 
 class _PostPanelOverlayState extends State<PostPanelOverlay>
-    with SingleTickerProviderStateMixin {
-  double _targetFraction = 0.64;
+    with TickerProviderStateMixin {
+  static const double _shortFraction = 0.62;
+  static const double _tallFraction = 0.90;
+  static const double _closedHeight = 54.0;
+  static const double _closedRadius = 27.0;
+  static const double _openRadius = 32.0;
+
+  double _targetFraction = _shortFraction;
   double? _dragFraction;
 
+  /// 跟手拖拽进度与展开起点（从手指当前位置继续，不跳回 54 高）
+  double _pull = 0;
+  double _openFrom = 0;
+
+  /// 展开/收起：慢速软弹簧（约 750ms 到位）+ 先长高度再淡入内容
   late final AnimationController _openCtrl = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 400),
-    reverseDuration: const Duration(milliseconds: 280),
+    duration: const Duration(milliseconds: 780),
+    reverseDuration: const Duration(milliseconds: 620),
   );
+
+  /// 松开拖拽后吸附到最近档位（0.62 / 0.90）的弹簧
+  late final AnimationController _snapCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 460),
+  );
+  double _snapFrom = _shortFraction;
+  double _snapTo = _shortFraction;
 
   @override
   void initState() {
     super.initState();
-    if (widget.visible) {
-      _openCtrl.value = 1.0;
+    _snapCtrl.value = 1.0;
+    _pull = widget.pull?.value ?? 0;
+    if (widget.visible) _openCtrl.value = 1.0;
+    widget.pull?.addListener(_onPull);
+  }
+
+  void _onPull() {
+    final v = widget.pull?.value ?? 0;
+    if (v == _pull) return;
+    if (!widget.visible && mounted) {
+      setState(() => _pull = v);
+    } else {
+      _pull = v;
     }
   }
 
   @override
   void didUpdateWidget(PostPanelOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.pull != oldWidget.pull) {
+      oldWidget.pull?.removeListener(_onPull);
+      widget.pull?.addListener(_onPull);
+    }
     if (widget.visible && !oldWidget.visible) {
-      _targetFraction = 0.64;
+      // 从手指松开的实时高度接续展开，避免跳回底部重新长
+      _openFrom = _pull.clamp(0.0, 0.86);
+      _pull = 0;
+      _targetFraction = _shortFraction;
       _dragFraction = null;
+      _snapFrom = _shortFraction;
+      _snapTo = _shortFraction;
+      _snapCtrl.value = 1.0;
       _openCtrl.forward(from: 0.0);
     } else if (!widget.visible && oldWidget.visible) {
+      // 拖到一半松手关闭时，从当前高度继续收回去，避免先跳回 62% 再缩
+      _openFrom = 0;
+      final dragging = _dragFraction;
+      if (dragging != null) {
+        _targetFraction = dragging;
+        _snapFrom = dragging;
+        _snapTo = dragging;
+        _snapCtrl.value = 1.0;
+      }
       _dragFraction = null;
       _openCtrl.reverse();
     }
@@ -74,45 +129,143 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
 
   @override
   void dispose() {
+    widget.pull?.removeListener(_onPull);
     _openCtrl.dispose();
+    _snapCtrl.dispose();
     super.dispose();
+  }
+
+  double _currentFraction() {
+    final drag = _dragFraction;
+    if (drag != null) return drag.clamp(0.22, 0.94);
+    final t = AweMotion.springCurve(AweMotion.panel, seconds: 0.52)
+        .transform(_snapCtrl.value);
+    return (_snapFrom + (_snapTo - _snapFrom) * t).clamp(0.22, 0.94);
+  }
+
+  void _settleTo(double target) {
+    final current = _currentFraction();
+    if ((current - target).abs() < 0.002) {
+      _dragFraction = null;
+      _targetFraction = target;
+      return;
+    }
+    _snapFrom = current;
+    _snapTo = target;
+    _targetFraction = target;
+    _dragFraction = null;
+    _snapCtrl.forward(from: 0.0);
+  }
+
+  void _onGrabberDragStart(DragStartDetails _) {
+    _snapCtrl.stop();
+    setState(() => _dragFraction = _currentFraction());
+  }
+
+  void _onGrabberDragUpdate(DragUpdateDetails d) {
+    final screenH = MediaQuery.sizeOf(context).height;
+    final delta = -(d.primaryDelta ?? 0) / screenH;
+    final next = ((_dragFraction ?? _targetFraction) + delta).clamp(0.22, 0.94);
+    setState(() => _dragFraction = next);
+  }
+
+  void _onGrabberDragEnd(DragEndDetails d) {
+    final v = d.primaryVelocity ?? 0;
+    final f = _currentFraction();
+    if (v > 650 || f < 0.42) {
+      HapticFeedback.lightImpact();
+      widget.onClose();
+    } else if (v < -500 || f > 0.76) {
+      HapticFeedback.selectionClick();
+      setState(() => _settleTo(_tallFraction));
+    } else {
+      setState(() => _settleTo(_shortFraction));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final screenH = MediaQuery.sizeOf(context).height;
+    final kb = MediaQuery.viewInsetsOf(context).bottom;
     final closedBottom = widget.bottomPad + 14;
-    const closedHeight = 54.0;
-    const closedRadius = 27.0;
-    const openRadius = 32.0;
+
+    // 动画期间只重建面板外壳；评论列表 / 输入条 / 手柄复用同一批 widget 实例，
+    // 不随每一帧弹簧重建（避免展开掉帧）
+    final panelContent = PostPanelContent(
+      post: widget.post,
+      liked: widget.liked,
+      onToggleLike: widget.onToggleLike,
+    );
+    final grabber = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: _onGrabberDragStart,
+      onVerticalDragUpdate: _onGrabberDragUpdate,
+      onVerticalDragEnd: _onGrabberDragEnd,
+      child: Center(
+        child: Container(
+          width: 38,
+          height: 4.5,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.34),
+            borderRadius: BorderRadius.circular(3),
+          ),
+        ),
+      ),
+    );
+    final inputBar = _CommentInputBar(post: widget.post);
 
     return AnimatedBuilder(
-      animation: _openCtrl,
+      animation: Listenable.merge([_openCtrl, _snapCtrl]),
       builder: (context, _) {
         final rawT = _openCtrl.value;
-        if (rawT <= 0.001 && !widget.visible) {
+        final dragging = !widget.visible &&
+            _openCtrl.status == AnimationStatus.dismissed &&
+            _pull > 0.001;
+        if (rawT <= 0.001 && !widget.visible && !dragging) {
           return const SizedBox.shrink();
         }
-        final curvedT = widget.visible
-            ? AweMotion.springCurve(AweMotion.travel).transform(rawT)
-            : Curves.easeInCubic.transform(rawT);
-        final t = curvedT.clamp(0.0, 1.06);
-        // 立刻显形，确保肉眼清晰看到从底部 GlassBar 长高的液态形变
-        final panelAlpha = (rawT * 3.8).clamp(0.0, 1.0);
-        final dimAlpha = rawT.clamp(0.0, 1.0);
+        final closing = !widget.visible && rawT > 0.001;
+        double progress;
+        if (dragging) {
+          // 手指上滑：面板高度实时跟随手指
+          progress = _pull.clamp(0.0, 1.0);
+        } else if (closing) {
+          progress = Curves.easeInOutCubic.transform(rawT);
+        } else {
+          // 慢弹簧展开：约 0.75s 到位并轻微回弹
+          final s = AweMotion.springCurve(AweMotion.panel, seconds: 0.78)
+              .transform(rawT);
+          progress = (_openFrom + (1.0 - _openFrom) * s).clamp(0.0, 1.06);
+        }
+        final t = progress;
+        final dimAlpha = progress.clamp(0.0, 1.0);
+        // 前半程只长高度，后半程内容再淡入，避免面板还没长好就露出被挤扁的列表
+        final panelAlpha = ((progress - 0.03) / 0.26).clamp(0.0, 1.0);
+        final contentIn = ((progress - 0.32) / 0.55).clamp(0.0, 1.0);
 
-        final activeFraction = (_dragFraction ?? _targetFraction).clamp(0.22, 0.92);
-        final openHeight = (screenH * activeFraction).clamp(closedHeight, screenH - 48);
-        final height = closedHeight + (openHeight - closedHeight) * t;
+        final fraction = _currentFraction();
+        final availH = (screenH - kb).clamp(160.0, screenH);
+        final openHeight =
+            (availH * fraction).clamp(_closedHeight, availH - 40);
+        final height = (_closedHeight + (openHeight - _closedHeight) * t)
+            .clamp(_closedHeight, availH - 12);
         final bottom = closedBottom * (1.0 - dimAlpha) +
-            (widget.bottomPad + 8) * dimAlpha;
-        final radius = closedRadius + (openRadius - closedRadius) * dimAlpha;
+            (widget.bottomPad + 8 + kb) * dimAlpha;
+        final radius = _closedRadius + (_openRadius - _closedRadius) * dimAlpha;
         final hInset = 14.0 - 6.0 * dimAlpha;
+        final panelWidth = MediaQuery.sizeOf(context).width - 2 * hInset;
+        // hold + steadyFrost：整段展开/回弹只捕获一次背景，不再每帧重算模糊
+        final holdRect = Rect.fromLTWH(
+          0,
+          -(openHeight - height),
+          panelWidth,
+          openHeight,
+        ).inflate(28);
 
         return Stack(
           fit: StackFit.expand,
           children: [
-            // 轻暗幕（对齐 WatchScreen.swift:204 quietSheet(dim: 0.28)）
+            // 轻暗幕（对齐 WatchScreen.swift quietSheet(dim: 0.28)）
             Positioned.fill(
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
@@ -122,7 +275,7 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
                 ),
               ),
             ),
-            // 从底部 GlassBar 原地长出的液态玻璃评论面板（使用 LiquidGlassFade 保留折射）
+            // 从底部 GlassBar 原地长出的液态玻璃评论面板（LiquidGlassFade 保留折射）
             Positioned(
               left: hInset,
               right: hInset,
@@ -131,96 +284,44 @@ class _PostPanelOverlayState extends State<PostPanelOverlay>
               child: LiquidGlassFade(
                 opacity: AlwaysStoppedAnimation(panelAlpha),
                 child: LiquidGlass(
-                  style: LiquidGlassStyle(
-                    tint: const Color(0xFF1C1C1E).withValues(alpha: 0.52),
-                    contrast: -0.25,
-                    blur: 4,
-                    saturation: 2.1,
-                    brightness: 1.0,
-                    rim: 0.14,
-                    rimWidth: 0.85,
-                    rimTail: 0.12,
-                    rimFocus: 0.8,
-                    rimAdded: 0.18,
-                    hairlineSide: 0.3,
-                  ),
+                  style: AweGlassStyle.regular(ColorScheme.of(context)),
                   borderRadius: BorderRadius.circular(radius),
+                  hold: holdRect,
                   steadyFrost: true,
                   child: Stack(
-                      children: [
-                        // 评论区全高滚动，直接穿过底部悬浮的三件套液态玻璃之下
-                        Positioned.fill(
-                          child: PostPanelContent(
-                            post: widget.post,
-                            liked: widget.liked,
-                            onToggleLike: widget.onToggleLike,
-                          ),
-                        ),
-                        // 顶部拖拽手柄：上拉展开到 90%，下拉回缩回 GlassBar 收起
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onVerticalDragUpdate: (d) {
-                              final delta = -(d.primaryDelta ?? 0) / screenH;
-                              setState(() {
-                                _dragFraction =
-                                    ((_dragFraction ?? _targetFraction) + delta)
-                                        .clamp(0.18, 0.92);
-                              });
-                            },
-                            onVerticalDragEnd: (d) {
-                              final v = d.primaryVelocity ?? 0;
-                              final f = _dragFraction ?? _targetFraction;
-                              if (v > 650 || f < 0.42) {
-                                HapticFeedback.lightImpact();
-                                setState(() => _dragFraction = null);
-                                widget.onClose();
-                              } else if (v < -500 || f > 0.76) {
-                                HapticFeedback.selectionClick();
-                                setState(() {
-                                  _targetFraction = 0.90;
-                                  _dragFraction = null;
-                                });
-                              } else {
-                                setState(() {
-                                  _targetFraction = 0.64;
-                                  _dragFraction = null;
-                                });
-                              }
-                            },
-                            child: SizedBox(
-                              height: 26,
-                              width: double.infinity,
-                              child: Center(
-                                child: Container(
-                                  width: 38,
-                                  height: 4.5,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.34),
-                                    borderRadius: BorderRadius.circular(3),
-                                  ),
-                                ),
-                              ),
+                    children: [
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          ignoring: contentIn < 0.15,
+                          child: Opacity(
+                            opacity: contentIn,
+                            child: Transform.translate(
+                              offset: Offset(0, (1 - contentIn) * 14),
+                              child: panelContent,
                             ),
                           ),
                         ),
-                        // 1:1 复刻 Awe/Shared/Composer.swift:47-81：
-                        // 底部三件套（图片圆钮 / 说点什么胶囊 / 表情圆钮）各自是独立悬浮液态玻璃，
-                        // 直接浮在滚动的评论内容之上，不再是一整层实底！
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 10,
-                          child: _CommentInputBar(post: widget.post),
-                        ),
-                      ],
-                    ),
+                      ),
+                      // 顶部拖拽手柄：上拉展开到 90%，下拉回缩回 GlassBar 收起
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 44,
+                        child: grabber,
+                      ),
+                      // 底部三件套悬浮液态玻璃输入条
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 10,
+                        child: inputBar,
+                      ),
+                    ],
                   ),
                 ),
               ),
+            ),
           ],
         );
       },
@@ -250,15 +351,40 @@ class _PostPanelContentState extends State<PostPanelContent> {
   int _likePokes = 0;
   int _starPokes = 0;
   final Set<String> _likedComments = {};
-  List<CommentItem> _comments = const [];
+  final Map<String, List<CommentItem>> _replies = {};
+  final Set<String> _expanded = {};
+  final Set<String> _loadingReplies = {};
+
+  List<CommentItem> _comments = [];
   bool _loadingComments = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  int _cursor = 0;
+  int _total = 0;
   String? _commentsError;
   String? _loadedPostId;
+  ScrollController? _ownScroll;
+
+  ScrollController get _scroll {
+    if (widget.scrollController != null) return widget.scrollController!;
+    return _ownScroll ??= ScrollController()..addListener(_onScroll);
+  }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _ensureCommentsLoaded();
+  void initState() {
+    super.initState();
+    if (widget.scrollController != null) {
+      widget.scrollController!.addListener(_onScroll);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureCommentsLoaded());
+  }
+
+  @override
+  void dispose() {
+    widget.scrollController?.removeListener(_onScroll);
+    _ownScroll?.removeListener(_onScroll);
+    _ownScroll?.dispose();
+    super.dispose();
   }
 
   @override
@@ -266,13 +392,29 @@ class _PostPanelContentState extends State<PostPanelContent> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.post.id != widget.post.id) {
       _loadedPostId = null;
-      _comments = const [];
+      _comments = [];
       _commentsError = null;
-      _ensureCommentsLoaded();
+      _hasMore = false;
+      _cursor = 0;
+      _total = 0;
+      _replies.clear();
+      _expanded.clear();
+      _likedComments.clear();
+      _loadingReplies.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureCommentsLoaded());
+    }
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.pixels >= pos.maxScrollExtent - 240) {
+      _loadMore();
     }
   }
 
   Future<void> _ensureCommentsLoaded() async {
+    if (!mounted) return;
     final post = widget.post;
     if (!post.isReal || _loadedPostId == post.id || _loadingComments) return;
     _loadedPostId = post.id;
@@ -281,10 +423,15 @@ class _PostPanelContentState extends State<PostPanelContent> {
       _commentsError = null;
     });
     try {
-      final page = await RouterScope.of(context).bridge.fetchComments(post.id);
+      final page = await RouterScope.of(context, listen: false)
+          .bridge
+          .fetchComments(post.id);
       if (!mounted || widget.post.id != post.id) return;
       setState(() {
         _comments = page.items;
+        _cursor = page.cursor;
+        _hasMore = page.hasMore;
+        _total = page.total > 0 ? page.total : page.items.length;
         _loadingComments = false;
       });
     } catch (e) {
@@ -296,16 +443,298 @@ class _PostPanelContentState extends State<PostPanelContent> {
     }
   }
 
+  Future<void> _loadMore() async {
+    final post = widget.post;
+    if (!post.isReal || _loadingMore || !_hasMore || _loadingComments) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await RouterScope.of(context, listen: false)
+          .bridge
+          .fetchComments(post.id, cursor: _cursor);
+      if (!mounted || widget.post.id != post.id) return;
+      final existing = _comments.map((c) => c.id).toSet();
+      final fresh = page.items.where((c) => existing.add(c.id)).toList();
+      setState(() {
+        _comments = [..._comments, ...fresh];
+        _cursor = page.cursor;
+        _hasMore = page.hasMore;
+        if (page.total > 0) _total = page.total;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  Future<void> _toggleCommentLike(CommentItem c) async {
+    final post = widget.post;
+    final wasLiked = c.userDigged || _likedComments.contains(c.id);
+    final willLike = !wasLiked;
+    void apply(bool liked, int delta) {
+      setState(() {
+        if (liked) {
+          _likedComments.add(c.id);
+        } else {
+          _likedComments.remove(c.id);
+        }
+        final i = _comments.indexWhere((e) => e.id == c.id);
+        if (i >= 0) {
+          _comments[i] = _comments[i].copyWith(
+            userDigged: liked,
+            digg: (_comments[i].digg + delta).clamp(0, 1 << 30),
+          );
+        }
+      });
+    }
+
+    apply(willLike, willLike ? 1 : -1);
+    if (!post.isReal) return;
+    final router = RouterScope.of(context, listen: false);
+    try {
+      final res = await router.bridge.diggComment(post.id, c.id, like: willLike);
+      if (!mounted) return;
+      if (res.needsLogin) {
+        apply(wasLiked, willLike ? -1 : 1);
+        router.showNotice('请先登录抖音');
+        router.open(AppRoute.login);
+      } else if (!res.isOk) {
+        apply(wasLiked, willLike ? -1 : 1);
+        router.showNotice(res.message.isEmpty ? '评论点赞失败' : res.message);
+      }
+    } catch (_) {
+      if (mounted) apply(wasLiked, willLike ? -1 : 1);
+    }
+  }
+
+  Future<void> _toggleReplies(CommentItem c) async {
+    if (_expanded.contains(c.id)) {
+      setState(() => _expanded.remove(c.id));
+      return;
+    }
+    setState(() => _expanded.add(c.id));
+    if (_replies.containsKey(c.id) || _loadingReplies.contains(c.id)) return;
+    final post = widget.post;
+    if (!post.isReal) return;
+    _loadingReplies.add(c.id);
+    try {
+      final page = await RouterScope.of(context, listen: false)
+          .bridge
+          .fetchCommentReplies(post.id, c.id);
+      if (!mounted) return;
+      setState(() => _replies[c.id] = page.items);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _replies[c.id] = const []);
+      }
+    } finally {
+      _loadingReplies.remove(c.id);
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// 长按评论菜单：交给 prism_ui ContextMenuRegion（与 FlClash 同款 LongPress →
+  /// AnchoredPopupRoute + PopupMenu 玻璃菜单，在按压点以弹簧展开），对齐 iOS
+  /// PostPanel.swift `.contextMenu`：拷贝 / 回复 / 删除。
+  List<PopupMenuItem> _commentMenuItems(CommentItem c) {
+    final router = RouterScope.of(context, listen: false);
+    return [
+      PopupMenuItem(
+        label: '拷贝',
+        onPressed: () {
+          Clipboard.setData(ClipboardData(text: c.text));
+          router.showNotice('已复制评论');
+        },
+      ),
+      PopupMenuItem(
+        label: '回复',
+        onPressed: () {
+          if (!router.isLoggedIn) {
+            router.showNotice('请先登录抖音');
+            router.open(AppRoute.login);
+          }
+        },
+      ),
+      PopupMenuItem(
+        label: '删除',
+        danger: true,
+        onPressed: () async {
+          if (!router.isLoggedIn) {
+            router.showNotice('请先登录抖音');
+            router.open(AppRoute.login);
+            return;
+          }
+          try {
+            final res = await router.bridge.deleteComment(c.id);
+            if (!mounted) return;
+            if (res.needsLogin) {
+              router.showNotice('请先登录抖音');
+              router.open(AppRoute.login);
+            } else if (res.isOk) {
+              setState(() {
+                _comments.removeWhere((e) => e.id == c.id);
+                _total = mathMax(0, _total - 1);
+              });
+              router.showNotice('评论已删除');
+            } else {
+              router.showNotice(res.message.isEmpty ? '删除失败' : res.message);
+            }
+          } catch (e) {
+            router.showNotice('删除失败：$e');
+          }
+        },
+      ),
+    ];
+  }
+
+  void _openImageViewer(List<String> urls, int index) {
+    showFloatingDialog<void>(
+      context: context,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Navigator.of(context).pop(),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: InteractiveViewer(
+            maxScale: 4,
+            child: Image.network(
+              urls[index],
+              cacheWidth: 1080,
+              headers: AppFeed.mediaHeaders,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => const SizedBox(
+                width: 220,
+                height: 220,
+                child: Center(
+                  child: Text(
+                    '图片加载失败',
+                    style: TextStyle(color: Color(0xFFFFFFFF), fontSize: 14),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showShareSheet() {
+    final post = widget.post;
+    final router = RouterScope.of(context, listen: false);
+    final link = 'https://www.douyin.com/video/${post.id}';
+    showFloatingDialog<void>(
+      context: context,
+      child: AlertDialog(
+        title: '分享到',
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              Clipboard.setData(ClipboardData(text: link));
+              router.showNotice('链接已复制');
+            },
+            child: const Text('复制链接'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              Clipboard.setData(ClipboardData(text: '${post.words} $link'));
+              router.showNotice('文案已复制');
+            },
+            child: const Text('复制文案'),
+          ),
+        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              post.words.isEmpty ? '分享这条作品' : post.words,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13.5, height: 1.4),
+            ),
+            const SizedBox(height: 8),
+            SelectableText(
+              link,
+              style: const TextStyle(fontSize: 12, color: Color(0x99FFFFFF)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMoreMenu() {
+    final post = widget.post;
+    final router = RouterScope.of(context, listen: false);
+    showFloatingDialog<void>(
+      context: context,
+      child: AlertDialog(
+        title: '更多',
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              router.dislikePost(post);
+            },
+            child: const Text('不感兴趣'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              Clipboard.setData(
+                ClipboardData(text: 'https://www.douyin.com/video/${post.id}'),
+              );
+              router.showNotice('链接已复制');
+            },
+            child: const Text('复制链接'),
+          ),
+        ],
+        child: Text(
+          post.author.name,
+          style: const TextStyle(fontSize: 13.5),
+        ),
+      ),
+    );
+  }
+
+  void _insertOwnComment(String text) {
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    setState(() {
+      _comments = [
+        CommentItem(
+          id: 'local_${nowSec}_${text.hashCode}',
+          text: text,
+          name: '我',
+          time: nowSec,
+          replies: 0,
+        ),
+        ..._comments,
+      ];
+      _total += 1;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final router = RouterScope.of(context);
     final scheme = ColorScheme.of(context);
     final post = widget.post;
     final collected = router.isCollected(post);
+    final totalLabel = _total > 0 ? '$_total' : post.commentsLabel;
 
     return ListView(
-      controller: widget.scrollController,
-      padding: const EdgeInsets.fromLTRB(16, 28, 16, 76),
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(16, 28, 16, 84),
       children: [
         // 作者头部行
         Row(
@@ -372,7 +801,7 @@ class _PostPanelContentState extends State<PostPanelContent> {
           ),
         ),
         const SizedBox(height: 14),
-        // 1:1 iOS 图三动作行：点赞 / 收藏 / 分享 / ...
+        // 动作行：点赞 / 收藏 / 分享 / ...
         Row(
           children: [
             _ActionItem(
@@ -404,15 +833,21 @@ class _PostPanelContentState extends State<PostPanelContent> {
             _ActionItem(
               glyph: AweGlyphs.share,
               label: post.sharesLabel,
-              onTap: () => HapticFeedback.selectionClick(),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                _showShareSheet();
+              },
             ),
             const Spacer(),
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () => HapticFeedback.selectionClick(),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                _showMoreMenu();
+              },
               child: const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                child: GlyphIcon(
+                child: Icon(
                   AweGlyphs.more,
                   size: 20,
                   color: Colors.white,
@@ -423,7 +858,7 @@ class _PostPanelContentState extends State<PostPanelContent> {
         ),
         const SizedBox(height: 18),
         Text(
-          '${post.commentsLabel} 条评论',
+          '$totalLabel 条评论',
           style: TextStyle(
             color: scheme.onSurface,
             fontSize: 14,
@@ -485,70 +920,72 @@ class _PostPanelContentState extends State<PostPanelContent> {
               ),
             ),
           )
-        else
+        else ...[
           for (final c in _comments)
             _CommentRow(
-              name: c.name,
-              avatarUrl: c.avatarUrl,
-              text: c.text,
-              meta: c.meta,
-              likes: c.likesLabel,
-              replyCount: c.replies,
+              comment: c,
               liked: c.userDigged || _likedComments.contains(c.id),
-              onLike: () async {
-                HapticFeedback.selectionClick();
-                final willLike = !(c.userDigged || _likedComments.contains(c.id));
-                setState(() {
-                  if (willLike) {
-                    _likedComments.add(c.id);
-                  } else {
-                    _likedComments.remove(c.id);
-                  }
-                });
-                if (!post.isReal) return;
-                try {
-                  final res = await router.bridge.diggComment(post.id, c.id, like: willLike);
-                  if (res.needsLogin) {
-                    if (mounted) {
-                      setState(() {
-                        if (willLike) {
-                          _likedComments.remove(c.id);
-                        } else {
-                          _likedComments.add(c.id);
-                        }
-                      });
-                    }
-                    router.showNotice('请先登录抖音');
-                    router.open(AppRoute.login);
-                  } else if (!res.isOk) {
-                    if (mounted) {
-                      setState(() {
-                        if (willLike) {
-                          _likedComments.remove(c.id);
-                        } else {
-                          _likedComments.add(c.id);
-                        }
-                      });
-                    }
-                    router.showNotice(res.message.isEmpty ? '评论点赞失败' : res.message);
-                  }
-                } catch (_) {
-                  if (mounted) {
-                    setState(() {
-                      if (willLike) {
-                        _likedComments.remove(c.id);
-                      } else {
-                        _likedComments.add(c.id);
-                      }
-                    });
-                  }
+              expanded: _expanded.contains(c.id),
+              replies: _replies[c.id],
+              loadingReplies: _loadingReplies.contains(c.id),
+              onLike: () => _toggleCommentLike(c),
+              onToggleReplies: () => _toggleReplies(c),
+              onMenuItems: () => _commentMenuItems(c),
+              onImageTap: (i) => _openImageViewer(c.imageUrls, i),
+              onReply: () {
+                if (!router.isLoggedIn) {
+                  router.showNotice('请先登录抖音');
+                  router.open(AppRoute.login);
                 }
               },
             ),
+          if (_loadingMore)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(
+                  '加载更多评论…',
+                  style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
+                ),
+              ),
+            )
+          else if (_hasMore)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Center(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _loadMore,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Text(
+                      '上拉或点击加载更多',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.62),
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else if (_comments.length > 6)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: Text(
+                  '没有更多评论了',
+                  style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+                ),
+              ),
+            ),
+        ],
       ],
     );
   }
 }
+
+int mathMax(int a, int b) => a > b ? a : b;
 
 class _ActionItem extends StatelessWidget {
   const _ActionItem({
@@ -560,7 +997,7 @@ class _ActionItem extends StatelessWidget {
     required this.onTap,
   });
 
-  final Glyph glyph;
+  final IconData glyph;
   final String label;
   final bool active;
   final Color? activeColor;
@@ -577,9 +1014,10 @@ class _ActionItem extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           AweSymbolReplace(
-            glyph: glyph,
+            glyph: glyph == AweGlyphs.heart ? AweGlyphs.heartOutline : glyph,
+            activeGlyph: glyph == AweGlyphs.heart ? AweGlyphs.heart : null,
+            active: active,
             size: 19,
-            fill: active ? 1 : 0,
             bounceValue: bounceValue,
             color: color,
           ),
@@ -601,133 +1039,346 @@ class _ActionItem extends StatelessWidget {
 
 class _CommentRow extends StatelessWidget {
   const _CommentRow({
-    required this.name,
-    this.avatarUrl,
-    required this.text,
-    required this.meta,
-    required this.likes,
-    required this.replyCount,
+    required this.comment,
     required this.liked,
+    required this.expanded,
+    required this.replies,
+    required this.loadingReplies,
     required this.onLike,
+    required this.onToggleReplies,
+    required this.onMenuItems,
+    required this.onImageTap,
+    required this.onReply,
   });
 
-  final String name;
-  final String? avatarUrl;
-  final String text;
-  final String meta;
-  final String likes;
-  final int replyCount;
+  final CommentItem comment;
   final bool liked;
+  final bool expanded;
+  final List<CommentItem>? replies;
+  final bool loadingReplies;
   final VoidCallback onLike;
+  final VoidCallback onToggleReplies;
+  final List<PopupMenuItem> Function() onMenuItems;
+  final ValueChanged<int> onImageTap;
+  final VoidCallback onReply;
 
   @override
   Widget build(BuildContext context) {
     final scheme = ColorScheme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ClipOval(
-            child: SizedBox(
-              width: 32,
-              height: 32,
-              child: (avatarUrl != null && avatarUrl!.isNotEmpty)
-                  ? Image.network(
-                      avatarUrl!,
-                      fit: BoxFit.cover,
-                      headers: AppFeed.mediaHeaders,
-                      errorBuilder: (_, __, ___) => _commentInitial(name),
-                    )
-                  : _commentInitial(name),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
+    final name = comment.name;
+    return ContextMenuRegion(
+      menuBuilder: (_) => onMenuItems(),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  name,
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
+                ClipOval(
+                  child: SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: (comment.avatarUrl != null && comment.avatarUrl!.isNotEmpty)
+                        ? Image.network(
+                            comment.avatarUrl!,
+                            fit: BoxFit.cover,
+                            cacheWidth: 96,
+                            headers: AppFeed.mediaHeaders,
+                            errorBuilder: (_, __, ___) => _commentInitial(name),
+                          )
+                        : _commentInitial(name),
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  text,
-                  style: TextStyle(
-                    color: scheme.onSurface,
-                    fontSize: 14,
-                    height: 1.38,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '$meta  回复',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                    fontSize: 11.5,
-                  ),
-                ),
-                if (replyCount > 0) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '展开 $replyCount 条回复',
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          if (comment.isAuthor) ...[
+                            const SizedBox(width: 6),
+                            const _Tag(text: '作者'),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            if (comment.replyToName != null &&
+                                comment.replyToName!.isNotEmpty) ...[
+                              TextSpan(
+                                text: '回复 @${comment.replyToName} ',
+                                style: TextStyle(
+                                  color: scheme.onSurfaceVariant,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ],
+                            TextSpan(text: comment.text),
+                          ],
+                        ),
                         style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.65),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
+                          color: scheme.onSurface,
+                          fontSize: 14,
+                          height: 1.38,
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      GlyphIcon(
-                        AweGlyphs.chevronDown,
-                        size: 11,
-                        color: Colors.white.withValues(alpha: 0.65),
+                      if (comment.imageUrls.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            for (var i = 0; i < comment.imageUrls.length && i < 3; i++) ...[
+                              if (i > 0) const SizedBox(width: 6),
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => onImageTap(i),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Image.network(
+                                    comment.imageUrls[i],
+                                    width: 76,
+                                    height: 76,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 228,
+                                    headers: AppFeed.mediaHeaders,
+                                    errorBuilder: (_, __, ___) => Container(
+                                      width: 76,
+                                      height: 76,
+                                      color: Colors.white.withValues(alpha: 0.10),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onReply,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Text(
+                                '${comment.meta}  回复',
+                                style: TextStyle(
+                                  color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
+                      if (comment.replies > 0) ...[
+                        const SizedBox(height: 6),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onToggleReplies,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                expanded
+                                    ? '收起回复'
+                                    : '展开 ${comment.replies} 条回复',
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.65),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                AweGlyphs.chevronDown,
+                                size: 11,
+                                color: Colors.white.withValues(alpha: 0.65),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onLike,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  GlyphIcon(
-                    AweGlyphs.heart,
-                    size: 16,
-                    fill: liked ? 1 : 0,
-                    color: liked
-                        ? AweColors.brand
-                        : Colors.white.withValues(alpha: 0.62),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    likes,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.62),
-                      fontSize: 10.5,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                const SizedBox(width: 10),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onLike,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          liked ? AweGlyphs.heart : AweGlyphs.heartOutline,
+                          size: 16,
+                          color: liked
+                              ? AweColors.brand
+                              : Colors.white.withValues(alpha: 0.62),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          comment.likesLabel,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.62),
+                            fontSize: 10.5,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ),
+          if (expanded) ...[
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(left: 42),
+              child: loadingReplies && replies == null
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        '正在加载回复…',
+                        style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
+                      ),
+                    )
+                  : replies == null || replies!.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            '暂无更多回复',
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        )
+                      : Column(
+                          children: [
+                            for (final r in replies!)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    ClipOval(
+                                      child: SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: (r.avatarUrl != null && r.avatarUrl!.isNotEmpty)
+                                            ? Image.network(
+                                                r.avatarUrl!,
+                                                fit: BoxFit.cover,
+                                                cacheWidth: 72,
+                                                headers: AppFeed.mediaHeaders,
+                                                errorBuilder: (_, __, ___) =>
+                                                    _commentInitial(r.name),
+                                              )
+                                            : _commentInitial(r.name),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            r.name,
+                                            style: TextStyle(
+                                              color: scheme.onSurfaceVariant,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 1),
+                                          Text.rich(
+                                            TextSpan(
+                                              children: [
+                                                if (r.replyToName != null &&
+                                                    r.replyToName!.isNotEmpty)
+                                                  TextSpan(
+                                                    text: '回复 @${r.replyToName} ',
+                                                    style: TextStyle(
+                                                      color: scheme.onSurfaceVariant,
+                                                      fontSize: 13,
+                                                    ),
+                                                  ),
+                                                TextSpan(text: r.text),
+                                              ],
+                                            ),
+                                            style: TextStyle(
+                                              color: scheme.onSurface,
+                                              fontSize: 13.5,
+                                              height: 1.36,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            r.meta,
+                                            style: TextStyle(
+                                              color: scheme.onSurfaceVariant
+                                                  .withValues(alpha: 0.65),
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+            ),
+          ],
         ],
+      ),
+      ),
+    );
+  }
+}
+
+class _Tag extends StatelessWidget {
+  const _Tag({required this.text});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: AweColors.brand.withValues(alpha: 0.22),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+        child: Text(
+          text,
+          style: const TextStyle(
+            color: AweColors.brand,
+            fontSize: 9.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ),
     );
   }
@@ -751,10 +1402,7 @@ Widget _commentInitial(String name) => Container(
       ),
     );
 
-
-/// 1:1 复刻 Awe/Shared/Composer.swift:47-81 + iOS 图三：
-/// 底部三件套（图片圆钮 / 「说点什么」胶囊含 @ / 表情圆钮）全部采用独立 LiquidGlass 悬浮在评论之上，
-/// 没有任何底部整层实底！
+/// 底部三件套（图片圆钮 / 「说点什么」胶囊含 @ / 表情圆钮）各自是独立悬浮液态玻璃
 class _CommentInputBar extends StatefulWidget {
   const _CommentInputBar({required this.post});
   final Post post;
@@ -786,10 +1434,83 @@ class _CommentInputBarState extends State<_CommentInputBar> {
     super.dispose();
   }
 
+  void _requireLoginOrFocus() {
+    final router = RouterScope.of(context, listen: false);
+    if (!router.isLoggedIn) {
+      router.showNotice('请先登录抖音');
+      router.open(AppRoute.login);
+      return;
+    }
+    _focus.requestFocus();
+  }
+
+  Future<void> _openAtList() async {
+    final router = RouterScope.of(context, listen: false);
+    if (!router.isLoggedIn) {
+      router.showNotice('请先登录抖音');
+      router.open(AppRoute.login);
+      return;
+    }
+    try {
+      final users = await router.bridge.fetchAtList();
+      if (!mounted) return;
+      if (users.isEmpty) {
+        router.showNotice('暂无可 @ 的好友');
+        return;
+      }
+      showFloatingDialog<void>(
+        context: context,
+        child: AlertDialog(
+          title: '@ 好友',
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+          child: SizedBox(
+            width: 260,
+            height: 260,
+            child: ListView(
+              children: [
+                for (final u in users)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      final prefix = _ctrl.text.isEmpty ? '' : '${_ctrl.text} ';
+                      _ctrl.text = '$prefix@${u.name} ';
+                      _ctrl.selection =
+                          TextSelection.collapsed(offset: _ctrl.text.length);
+                      _focus.requestFocus();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        u.name,
+                        style: const TextStyle(fontSize: 14, color: Color(0xFFFFFFFF)),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      router.showNotice('加载好友失败：$e');
+    }
+  }
+
   Future<void> _send() async {
     final text = _ctrl.text.trim();
     if (text.isEmpty || _sending) return;
-    final router = RouterScope.of(context);
+    final router = RouterScope.of(context, listen: false);
+    if (!router.isLoggedIn) {
+      router.showNotice('请先登录抖音');
+      router.open(AppRoute.login);
+      return;
+    }
     if (!widget.post.isReal) {
       router.showNotice('请等待真实作品加载完成');
       return;
@@ -806,6 +1527,9 @@ class _CommentInputBarState extends State<_CommentInputBar> {
         _focus.unfocus();
         HapticFeedback.lightImpact();
         router.showNotice('评论已发送');
+        // 通知面板插入本地评论并刷新总数
+        final state = context.findAncestorStateOfType<_PostPanelContentState>();
+        state?._insertOwnComment(text);
       } else {
         router.showNotice(res.message.isEmpty ? '发送失败' : res.message);
       }
@@ -818,27 +1542,32 @@ class _CommentInputBarState extends State<_CommentInputBar> {
 
   @override
   Widget build(BuildContext context) {
+    final router = RouterScope.of(context);
     final darkScheme = ColorScheme.of(context);
-    final pillStyle = LiquidGlassStyle.pill(darkScheme);
+    final pillStyle = AweGlassStyle.pill(darkScheme);
     final hasText = _ctrl.text.trim().isNotEmpty;
+    final loggedIn = router.isLoggedIn;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: LiquidGlassGroup(
         child: Row(
           children: [
-            LiquidGlass(
-              style: pillStyle,
-              borderRadius: BorderRadius.circular(22),
-              steadyFrost: true,
-              child: const SizedBox(
-                width: 44,
-                height: 44,
-                child: Center(
-                  child: GlyphIcon(
-                    AweGlyphs.photo,
-                    size: 19,
-                    color: Colors.white,
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => router.showNotice('评论发图需 ImageX 上传（待接入）'),
+              child: LiquidGlass(
+                style: pillStyle,
+                borderRadius: BorderRadius.circular(22),
+                child: const SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Center(
+                    child: Icon(
+                      AweGlyphs.photo,
+                      size: 19,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),
@@ -848,7 +1577,6 @@ class _CommentInputBarState extends State<_CommentInputBar> {
               child: LiquidGlass(
                 style: pillStyle,
                 borderRadius: BorderRadius.circular(22),
-                steadyFrost: true,
                 child: SizedBox(
                   height: 44,
                   child: Padding(
@@ -856,29 +1584,34 @@ class _CommentInputBarState extends State<_CommentInputBar> {
                     child: Row(
                       children: [
                         Expanded(
-                          child: Stack(
-                            alignment: Alignment.centerLeft,
-                            children: [
-                              if (_ctrl.text.isEmpty)
-                                Text(
-                                  '说点什么',
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.58),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: _requireLoginOrFocus,
+                            child: Stack(
+                              alignment: Alignment.centerLeft,
+                              children: [
+                                if (_ctrl.text.isEmpty)
+                                  Text(
+                                    '说点什么',
+                                    style: TextStyle(
+                                      color: Colors.white.withValues(alpha: 0.58),
+                                      fontSize: 14.5,
+                                    ),
+                                  ),
+                                EditableText(
+                                  controller: _ctrl,
+                                  focusNode: _focus,
+                                  readOnly: !loggedIn,
+                                  style: const TextStyle(
+                                    color: Colors.white,
                                     fontSize: 14.5,
                                   ),
+                                  cursorColor: AweColors.brand,
+                                  backgroundCursorColor: Colors.white,
+                                  onSubmitted: (_) => _send(),
                                 ),
-                              EditableText(
-                                controller: _ctrl,
-                                focusNode: _focus,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14.5,
-                                ),
-                                cursorColor: AweColors.brand,
-                                backgroundCursorColor: Colors.white,
-                                onSubmitted: (_) => _send(),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -886,7 +1619,7 @@ class _CommentInputBarState extends State<_CommentInputBar> {
                           GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onTap: _send,
-                            child: GlyphIcon(
+                            child: Icon(
                               AweGlyphs.arrowUp,
                               size: 18,
                               color: _sending
@@ -895,10 +1628,14 @@ class _CommentInputBarState extends State<_CommentInputBar> {
                             ),
                           )
                         else
-                          GlyphIcon(
-                            AweGlyphs.at,
-                            size: 18,
-                            color: Colors.white.withValues(alpha: 0.78),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _openAtList,
+                            child: Icon(
+                              AweGlyphs.at,
+                              size: 18,
+                              color: Colors.white.withValues(alpha: 0.78),
+                            ),
                           ),
                       ],
                     ),
@@ -907,18 +1644,21 @@ class _CommentInputBarState extends State<_CommentInputBar> {
               ),
             ),
             const SizedBox(width: 8),
-            LiquidGlass(
-              style: pillStyle,
-              borderRadius: BorderRadius.circular(22),
-              steadyFrost: true,
-              child: const SizedBox(
-                width: 44,
-                height: 44,
-                child: Center(
-                  child: GlyphIcon(
-                    AweGlyphs.smile,
-                    size: 20,
-                    color: Colors.white,
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => router.showNotice('表情面板（待接入 EmoticonField）'),
+              child: LiquidGlass(
+                style: pillStyle,
+                borderRadius: BorderRadius.circular(22),
+                child: const SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Center(
+                    child: Icon(
+                      AweGlyphs.smile,
+                      size: 20,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),

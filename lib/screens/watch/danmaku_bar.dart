@@ -21,6 +21,7 @@ class DanmakuSwitch extends StatefulWidget {
     this.onLanesChanged,
     this.colorMode = DanmakuColorMode.solid,
     this.onColorModeChanged,
+    this.onWrite,
   });
 
   final bool isOn;
@@ -29,6 +30,9 @@ class DanmakuSwitch extends StatefulWidget {
   final ValueChanged<int>? onLanesChanged;
   final DanmakuColorMode colorMode;
   final ValueChanged<DanmakuColorMode>? onColorModeChanged;
+
+  /// 打开写弹幕输入条（对应 iOS DanmakuSwitch(write:)）
+  final VoidCallback? onWrite;
 
   @override
   State<DanmakuSwitch> createState() => _DanmakuSwitchState();
@@ -56,21 +60,8 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
                 child: child,
               ),
               child: LiquidGlass(
-                style: LiquidGlassStyle(
-                  tint: const Color(0xFF1C1C1E).withValues(alpha: 0.56),
-                  contrast: -0.25,
-                  blur: 4,
-                  saturation: 2.1,
-                  brightness: 1.0,
-                  rim: 0.14,
-                  rimWidth: 0.85,
-                  rimTail: 0.12,
-                  rimFocus: 0.8,
-                  rimAdded: 0.18,
-                  hairlineSide: 0.3,
-                ),
+                style: AweGlassStyle.regular(ColorScheme.of(context)),
                 borderRadius: BorderRadius.circular(20),
-                steadyFrost: true,
                 child: Container(
                   width: 248,
                   padding: const EdgeInsets.all(14),
@@ -218,63 +209,99 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
               ),
             ),
           ),
-        // 「弹」字小开关（DanmakuBar.swift:14-18）
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            HapticFeedback.lightImpact();
-            setState(() => _open = !_open);
-          },
-          child: SizedBox(
-            width: 36,
-            height: 32,
-            child: Center(
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    width: 22,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: Colors.white
-                            .withValues(alpha: widget.isOn ? 0.65 : 0.40),
-                        width: 1,
-                      ),
-                    ),
+        // 「弹」字小开关 + 「发」写弹幕（DanmakuBar.swift）
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.lightImpact();
+                setState(() => _open = !_open);
+              },
+              child: SizedBox(
+                width: 36,
+                height: 32,
+                child: Center(
+                  child: Stack(
                     alignment: Alignment.center,
-                    child: Text(
-                      '弹',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white
-                            .withValues(alpha: widget.isOn ? 0.72 : 0.42),
-                      ),
-                    ),
-                  ),
-                  // 关闭时斜线缩放出现
-                  AnimatedScale(
-                    scale: widget.isOn ? 0.0 : 1.0,
-                    duration: const Duration(milliseconds: 200),
-                    child: Transform.rotate(
-                      angle: 52 * math.pi / 180,
-                      child: Container(
-                        width: 1.2,
-                        height: 23,
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: 22,
+                        height: 18,
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(1),
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: Colors.white
+                                .withValues(alpha: widget.isOn ? 0.65 : 0.40),
+                            width: 1,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          '弹',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white
+                                .withValues(alpha: widget.isOn ? 0.72 : 0.42),
+                          ),
+                        ),
+                      ),
+                      // 关闭时斜线缩放出现
+                      AnimatedScale(
+                        scale: widget.isOn ? 0.0 : 1.0,
+                        duration: const Duration(milliseconds: 200),
+                        child: Transform.rotate(
+                          angle: 52 * math.pi / 180,
+                          child: Container(
+                            width: 1.2,
+                            height: 23,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(1),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (widget.onWrite != null)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onWrite,
+                child: SizedBox(
+                  width: 36,
+                  height: 32,
+                  child: Center(
+                    child: Container(
+                      width: 22,
+                      height: 18,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.55),
+                          width: 1,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '发',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withValues(alpha: 0.62),
                         ),
                       ),
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
+          ],
         ),
       ],
     );

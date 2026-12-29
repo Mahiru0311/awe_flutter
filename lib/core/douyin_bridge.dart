@@ -117,6 +117,8 @@ class DouyinBridge extends ChangeNotifier {
               digg: (c['digg'] as num?)?.toInt() ?? 0,
               userDigged: c['digged'] == true,
               replies: 0,
+              replyToName: c['replyToName']?.toString(),
+              uid: c['uid']?.toString(),
             ))
         .toList();
     return CommentPage(
@@ -233,13 +235,27 @@ class DouyinBridge extends ChangeNotifier {
     final video = (m['video'] as String?)?.isNotEmpty == true
         ? m['video'] as String
         : null;
+    final uidRaw = (m['uid'] ?? '').toString().trim();
+    final secUidRaw = (m['secUid'] ?? '').toString().trim();
+    final mw = (m['width'] as num?)?.toDouble() ?? 0;
+    final mh = (m['height'] as num?)?.toDouble() ?? 0;
+    final double aspect;
+    if (mw > 0 && mh > 0) {
+      aspect = mw / mh;
+    } else if (m['aspect'] is num && (m['aspect'] as num) > 0) {
+      aspect = (m['aspect'] as num).toDouble();
+    } else {
+      aspect = 0.5625;
+    }
     return Post(
       id: id,
       words: (m['desc'] ?? '').toString(),
       author: Author(
-        id: (m['uid'] ?? authorName).toString(),
+        id: secUidRaw.isNotEmpty
+            ? secUidRaw
+            : (uidRaw.isNotEmpty ? uidRaw : authorName),
         name: authorName,
-        uid: (m['uid'] ?? '').toString(),
+        uid: uidRaw.isEmpty ? null : uidRaw,
         avatarUrl: avatar,
       ),
       likesLabel: _fmtCount(m['likes'] as num?),
@@ -247,7 +263,7 @@ class DouyinBridge extends ChangeNotifier {
       collectsLabel: _fmtCount(m['collects'] as num?),
       sharesLabel: _fmtCount(m['shares'] as num?),
       durationSeconds: ((m['dur'] as num?)?.toInt() ?? 0) ~/ 1000,
-      aspect: 0.72,
+      aspect: aspect,
       isGallery: video == null,
       coverUrl: cover,
       videoUrl: video,
@@ -272,9 +288,11 @@ const mapAweme = (a) => {
   if (!a || !a.aweme_id) return null;
   const st = a.statistics || {}, au = a.author || {}, v = a.video || {};
   const cv = ((v.origin_cover || v.cover || {}).url_list || [])[0] || '';
-  const play = ((v.play_addr || {}).url_list || [])[0] || '';
+  // 对齐 mapA：直连 CDN 易 403，优先 /aweme/v1/play/ 重定向地址
+  const urls = ((v.play_addr || {}).url_list || []);
+  const play = urls.find(u => u.includes('/aweme/v1/play/')) || urls[0] || '';
   const av = ((au.avatar_thumb || {}).url_list || [])[0] || '';
-  return { id: a.aweme_id, desc: a.desc || '', author: au.nickname || '', uid: au.uid || '', secUid: au.sec_uid || '',
+  return { id: a.aweme_id, desc: a.desc || '', author: au.nickname || '', uid: au.uid ? String(au.uid) : '', secUid: au.sec_uid || '',
     avatar: av, cover: cv, video: play, dur: v.duration || 0,
     likes: st.digg_count || 0, comments: st.comment_count || 0, collects: st.collect_count || 0, shares: st.share_count || 0 };
 };
@@ -295,6 +313,8 @@ const comments = (d.comments || []).filter(Boolean).map(c => ({
   time: c.create_time || 0,
   digg: c.digg_count || 0,
   digged: !!c.user_digged,
+  uid: (c.user && c.user.uid) ? String(c.user.uid) : null,
+  replyToName: c.reply_to_username || null,
 }));
 return JSON.stringify({ comments, total: d.total || comments.length, cursor: d.cursor || 0, hasMore: !!d.has_more });
 ''';
@@ -359,10 +379,11 @@ if (__a.kind === 'post') {
 const d = window.__aweParse(r.t) || {};
 const list = (d.aweme_list || d.items || []).filter(Boolean).map(a => {
   const st = a.statistics || {}, au = a.author || {}, v = a.video || {};
-  return { id: a.aweme_id || '', desc: a.desc || '', author: au.nickname || '', uid: au.uid || '', secUid: au.sec_uid || '',
+  const urls = ((v.play_addr || {}).url_list || []);
+  return { id: a.aweme_id || '', desc: a.desc || '', author: au.nickname || '', uid: au.uid ? String(au.uid) : '', secUid: au.sec_uid || '',
     avatar: ((au.avatar_thumb || {}).url_list || [])[0] || '',
     cover: ((v.origin_cover || v.cover || {}).url_list || [])[0] || '',
-    video: ((v.play_addr || {}).url_list || [])[0] || '',
+    video: urls.find(u => u.includes('/aweme/v1/play/')) || urls[0] || '',
     dur: v.duration || 0,
     likes: st.digg_count || 0, comments: st.comment_count || 0, collects: st.collect_count || 0, shares: st.share_count || 0 };
 });
@@ -382,6 +403,16 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
 
   bool get isReady => _pageReady;
   bool get isLoggedIn => _loggedIn;
+
+  /// 等待隐藏签名页就绪（登录成功后刷新推荐流时用）
+  Future<bool> waitReady({Duration timeout = const Duration(seconds: 6)}) async {
+    if (_pageReady) return true;
+    final deadline = DateTime.now().add(timeout);
+    while (!_pageReady && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+    return _pageReady;
+  }
 
   void _initController() {
     controller = WebViewController()
@@ -474,29 +505,86 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
     }
   }
 
-  /// 检测共享 Cookie 中是否存在 sessionid（1:1 对齐 DYLoginState）
-  Future<bool> checkLogin() async {
-    if (!_pageReady) return _loggedIn;
+  /// 登录态只看共享 Cookie 里有没有 sessionid（对齐 DYLoginState.swift:6-13）：
+  /// 不依赖签名页 JS 是否加载好，也不读 document.cookie（HttpOnly 读不到、过期旧 cookie 还会误判）
+  static const String _cookieDomain = 'https://www.douyin.com';
+
+  /// 属于登录态、退出时应该清掉的 cookie；ttwid / device_id / msToken 等设备指纹保留
+  static const Set<String> _sessionCookieNames = {
+    'sessionid',
+    'sessionid_ss',
+    'sid_tt',
+    'sid_guard',
+    'sid_ucp_v1',
+    'ssid_ucp_v1',
+    'uid_tt',
+    'uid_tt_ss',
+    'passport_auth_info',
+    'passport_auth_status',
+    'passport_auth_status_ss',
+    'passport_csrf_token',
+    'passport_csrf_token_default',
+    'odin_tt_login',
+  };
+
+  Future<List<WebViewCookie>> _douyinCookies() async {
     try {
-      final raw = await _callJs(
-        "return (document.cookie || '').includes('sessionid') ? '1' : '0';",
-        const {},
-        timeout: const Duration(seconds: 4),
-      );
-      final next = raw.trim() == '1';
-      if (next != _loggedIn) {
-        _loggedIn = next;
-        notifyListeners();
-      }
-      return _loggedIn;
+      final list = await WebViewCookieManager()
+          .getCookies(domain: Uri.parse(_cookieDomain));
+      return list
+          .where((c) => c.value.isNotEmpty && c.domain.endsWith('douyin.com'))
+          .toList();
     } catch (_) {
-      return _loggedIn;
+      return const [];
     }
   }
 
+  /// 当前 cookie jar 里的 sessionid（没有登录返回 null）
+  Future<String?> sessionId() async {
+    for (final c in await _douyinCookies()) {
+      if (c.name == 'sessionid' && c.value.isNotEmpty) return c.value;
+    }
+    return null;
+  }
+
+  /// 检测共享 Cookie 中是否存在 sessionid（读 cookie jar，不读 document.cookie）
+  Future<bool> checkLogin() async {
+    final next = (await sessionId()) != null;
+    if (next != _loggedIn) {
+      _loggedIn = next;
+      notifyListeners();
+    }
+    return _loggedIn;
+  }
+
+  /// 退出登录：先让抖音作废本次登录，再只清登录态 cookie，保留设备指纹（ttwid/device_id 等）
   Future<void> clearCookiesAndLogout() async {
+    if (_pageReady) {
+      try {
+        await _callJs(_logoutJS, const {},
+            timeout: const Duration(seconds: 6));
+      } catch (_) {
+        // 服务端登出失败也继续清本地登录态
+      }
+    }
     final cm = WebViewCookieManager();
+    final all = await _douyinCookies();
+    final keep = all.where((c) => !_sessionCookieNames.contains(c.name)).toList();
     await cm.clearCookies();
+    for (final c in keep) {
+      try {
+        await cm.setCookie(
+          WebViewCookie(
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path.isEmpty ? '/' : c.path,
+          ),
+        );
+      } catch (_) {
+        // 个别 cookie 无法回写时忽略
+      }
+    }
     _loggedIn = false;
     notifyListeners();
     await reload();
@@ -527,11 +615,41 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
     return out;
   }
 
-  /// 真实评论列表：GET /aweme/v1/web/comment/list/
-  Future<CommentPage> fetchComments(String awemeId, {int cursor = 0}) async {
+  /// 关注流：GET /aweme/v1/web/follow/feed/（需要登录）
+  Future<({List<Post> items, String cursor, bool hasMore})> fetchFollowingFeed({
+    String cursor = '0',
+  }) async {
+    final raw = await _callJs(_pagedListJS, {
+      'kind': 'follow',
+      'sec': '',
+      'cursor': cursor,
+    });
+    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final rawItems = (map['items'] as List<dynamic>?) ?? const [];
+    final posts = <Post>[];
+    for (final it in rawItems) {
+      if (it is Map<String, dynamic>) {
+        final parsed = _parseSimplePost(it);
+        if (parsed != null) posts.add(parsed);
+      }
+    }
+    return (
+      items: posts,
+      cursor: (map['cursor'] ?? cursor).toString(),
+      hasMore: map['hasMore'] == true,
+    );
+  }
+
+  /// 真实评论列表：GET /aweme/v1/web/comment/list/（支持分页 cursor 与 insert_ids）
+  Future<CommentPage> fetchComments(
+    String awemeId, {
+    int cursor = 0,
+    String insertIds = '',
+  }) async {
     final raw = await _callJs(_commentJS, {
       'id': awemeId,
       'cursor': '$cursor',
+      if (insertIds.isNotEmpty) 'insertIds': insertIds,
     });
     final map = jsonDecode(raw) as Map<String, dynamic>;
     final status = (map['status'] as num?)?.toInt() ?? 0;
@@ -545,6 +663,15 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
         if (e is! Map<String, dynamic>) continue;
         final id = e['id']?.toString() ?? '';
         if (id.isEmpty) continue;
+        final imgs = <String>[];
+        if (e['images'] is List) {
+          for (final u in e['images'] as List) {
+            final s = _https(u?.toString());
+            if (s != null) imgs.add(s);
+          }
+        }
+        final sticker = _https(e['sticker']?.toString());
+        if (sticker != null) imgs.add(sticker);
         items.add(
           CommentItem(
             id: id,
@@ -556,6 +683,10 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
             replies: (e['replies'] as num?)?.toInt() ?? 0,
             ip: e['ip']?.toString(),
             userDigged: (e['userDigged'] as num?)?.toInt() == 1,
+            imageUrls: imgs,
+            replyToName: e['replyToName']?.toString(),
+            uid: e['uid']?.toString(),
+            isAuthor: e['isAuthor'] == true,
           ),
         );
       }
@@ -714,7 +845,8 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
 
     final w = (a['width'] as num?)?.toDouble() ?? 9;
     final h = (a['height'] as num?)?.toDouble() ?? 16;
-    final aspect = (w > 0 && h > 0) ? (w / h).clamp(0.55, 1.35) : 0.75;
+    // 保留服务端真实宽高比（横屏 16:9 = 1.777），不再夹断：FeedCell.mediaSize 依赖它
+    final aspect = (w > 0 && h > 0) ? (w / h) : 0.5625;
     final palette = _palettes[id.hashCode.abs() % _palettes.length];
 
     return Post(
@@ -737,7 +869,7 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
       gradient: palette,
       isGallery: isGallery,
       isLive: a['live'] != null,
-      durationSeconds: ((a['duration'] as num?)?.round() ?? 0).clamp(0, 36000),
+      durationSeconds: (a['duration'] is num) ? (a['duration'] as num).round().clamp(0, 36000) : 0,
       publishedLabel: _relativeTime((a['publishedAt'] as num?)?.toInt()),
       place: isGallery ? '图文' : '推荐',
       videoUrl: play,
@@ -745,10 +877,35 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
       imageUrls: images,
       musicUrl: _https(a['musicURL']?.toString()),
       awemeType: (a['awemeType'] as num?)?.toInt() ?? 0,
+      qualities: _parseBridgeQualities(a['gears']),
       userDigged: (a['userDigged'] as num?)?.toInt() == 1,
       isCollected: (a['isCollect'] as num?)?.toInt() == 1,
       isReal: true,
     );
+  }
+
+  List<VideoQuality> _parseBridgeQualities(dynamic raw) {
+    if (raw is! List) return const [];
+    final out = <VideoQuality>[];
+    final seen = <String>{};
+    for (final e in raw) {
+      if (e is! Map) continue;
+      final url = _https(e['url']?.toString());
+      if (url == null) continue;
+      final h = (e['h'] as num?)?.toInt() ?? 0;
+      final name = (e['name'] ?? '').toString();
+      final m = RegExp(r'(\d{3,4})').firstMatch(name);
+      final title = m != null
+          ? '${m.group(1)}P'
+          : (h > 0 ? '${h}P' : '');
+      if (title.isEmpty || !seen.add(title)) continue;
+      out.add(VideoQuality(title: title, url: url));
+    }
+    out.sort((a, b) {
+      int val(String s) => int.tryParse(s.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+      return val(b.title).compareTo(val(a.title));
+    });
+    return out;
   }
 
   static String? _https(String? url) {
@@ -839,6 +996,10 @@ window.__aweMapA = a => {
   const allURLs = [...urls, ...((v.bit_rate || []).flatMap(r => (r.play_addr && r.play_addr.url_list) || []))];
   const anyRedirect = window.__awePickRedirect(allURLs);
   const def = window.__awePickPlay(urls);
+  const gears = (v.bit_rate || []).map(r => ({
+    name: r.gear_name || '', w: r.width || 0, h: r.height || 0, bit: r.bit_rate || 0,
+    url: (((r.play_addr || {}).url_list || []).find(u => u.includes('/aweme/v1/play/')) || ((r.play_addr || {}).url_list || [])[0] || '')
+  })).filter(g => g.url);
   return {
     id: String(a.aweme_id), desc: a.desc || '',
     width: v.width || 0, height: v.height || 0, duration: (v.duration || 0) / 1000,
@@ -850,6 +1011,7 @@ window.__aweMapA = a => {
     publishedAt: typeof a.create_time === 'number' ? a.create_time : null,
     stats: { digg: st.digg_count || 0, comment: st.comment_count || 0, collect: st.collect_count || 0, share: st.share_count || 0 },
     musicURL: window.__aweFirst(a.music && a.music.play_url),
+    gears,
     userDigged: a.user_digged ? 1 : 0,
     isCollect: (a.is_collect || a.is_collected || (a.collect_stat === 1)) ? 1 : 0
   };
@@ -863,20 +1025,42 @@ const P = Object.assign({}, window.__aweBase, { count: '10', refresh_index: __a.
 const r = await window.__aweReq('GET', '/aweme/v1/web/tab/feed/?' + new URLSearchParams(P).toString());
 const d = window.__aweParse(r.t);
 if (!d) return JSON.stringify({ status: r.s, items: [] });
-const items = (d.aweme_list || []).filter(a => a && a.video && !a.is_ads && !a.raw_ad_data).map(window.__aweMapA);
+// 对齐 tabFeedJS：直播卡片（cell_room）按原位置保留，广告只做标记不再直接丢
+const mapLiveCard = a => {
+  const rd = a.cell_room && (typeof a.cell_room.rawdata === 'string' ? window.__aweParse(a.cell_room.rawdata) : a.cell_room.rawdata);
+  if (!rd || rd.status !== 2) return null;
+  const o = rd.owner || {};
+  const title = rd.title || a.desc || ((o.nickname || '') + ' 正在直播');
+  return { id: 'live_' + String(rd.id_str || rd.id || a.aweme_id || ''), desc: title, width: 1080, height: 1920, duration: 0,
+    play: null, cover: window.__aweFirst(rd.cover) || window.__aweFirst(o.avatar_large) || '', images: [],
+    author: { name: o.nickname || '', avatar: window.__aweFirst(o.avatar_thumb), secUid: o.sec_uid || null, uid: o.id_str || (o.id ? String(o.id) : null) },
+    stats: { digg: 0, comment: 0, collect: 0, share: 0 }, musicURL: null, userDigged: 0, isCollect: 0, awemeType: 101,
+    live: { roomID: String(rd.id_str || rd.id || ''), title } };
+};
+const items = (d.aweme_list || []).map(a => !a ? null
+  : (a.cell_room ? mapLiveCard(a)
+    : (a.video ? Object.assign(window.__aweMapA(a), (a.is_ads || a.raw_ad_data) ? { isAd: true } : {}) : null))
+).filter(Boolean);
 return JSON.stringify({ status: r.s, items, hasMore: !!d.has_more });
 ''';
 
   static const String _commentJS = r'''
 const P = Object.assign({}, window.__aweBase, { aweme_id: __a.id, cursor: __a.cursor, count: '20', item_type: '0', whale_cut_token: '', cut_version: '1', rcFT: '' });
+if (__a.insertIds) P.insert_ids = __a.insertIds;
 const r = await window.__aweReq('GET', '/aweme/v1/web/comment/list/?' + new URLSearchParams(P).toString());
 const d = window.__aweParse(r.t);
 if (!d) return JSON.stringify({ status: r.s, items: [], cursor: 0, hasMore: false, total: 0 });
+const img = o => { const u = o && o.url_list && o.url_list[0]; return u || null; };
 const items = (d.comments || []).map(c => ({
   id: String(c.cid || ''), text: c.text || '', name: (c.user && c.user.nickname) || '',
   avatar: c.user && window.__aweFirst(c.user.avatar_thumb),
   digg: c.digg_count || 0, time: c.create_time || 0, replies: c.reply_comment_total || 0,
-  ip: c.ip_label || null, userDigged: c.user_digged ? 1 : 0
+  ip: c.ip_label || null, userDigged: c.user_digged ? 1 : 0,
+  isAuthor: !!(c.user && c.user.uid && c.author && String(c.user.uid) === String(c.author.uid || '')),
+  uid: c.user && c.user.uid ? String(c.user.uid) : null,
+  replyToName: c.reply_to_username || null,
+  images: (c.image_list || []).map(x => img(x.medium_url) || img(x.thumb_url) || img(x.crop_url) || img(x.origin_url) || img(x.origin_url)).filter(Boolean),
+  sticker: c.sticker ? (img(c.sticker.static_url) || img(c.sticker.animate_url)) : null
 })).filter(x => x.id);
 return JSON.stringify({ status: r.s, items, cursor: d.cursor || 0, hasMore: !!d.has_more, total: d.total || 0 });
 ''';
@@ -942,6 +1126,11 @@ const r = await window.__aweReq('GET', '/aweme/v1/web/hot/search/list/?' + windo
 const d = window.__aweParse(r.t) || {};
 const wl = ((d.data || {}).word_list) || [];
 return JSON.stringify(wl.filter(w => w && w.word).map(w => ({ word: w.word, hot: w.hot_value || 0, pos: w.position ?? null })));
+''';
+
+  static const String _logoutJS = r'''
+const r = await window.__aweReq('GET', '/passport/web/logout/?aid=6383&account_sdk_source=web&language=zh', null, {});
+return JSON.stringify({ status: r.s });
 ''';
 
   static const String _watchJS = r'''

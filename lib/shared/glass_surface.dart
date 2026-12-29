@@ -18,6 +18,13 @@ abstract final class AweMotion {
     bounce: 0.15,
   );
 
+  /// 评论面板展开/吸附：比 droplet 更慢更软（约 750ms 稳定），避免“一下就弹出来”
+  static final SpringDescription panel = SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: 82,
+    ratio: 0.82,
+  );
+
   /// 图集翻页跳转（gallery_view animateToPage）
   static final SpringDescription snappy = SpringDescription.withDurationAndBounce(
     duration: const Duration(milliseconds: 220),
@@ -89,13 +96,105 @@ class AweGlassFade extends StatelessWidget {
   }
 }
 
+/// 全局液态玻璃通透度：设置页可拖动 0%（最厚/不透明）~ 100%（最通透），
+/// 默认 50% 保持 AweGlassStyle 的原始参数；通过 prism_ui 的 LiquidGlassTuning
+/// 直接作用到所有 LiquidGlass 层，无需逐页重建。
+abstract final class AweGlassTuning {
+  static final ValueNotifier<double> transparency = ValueNotifier<double>(0.5);
+  static bool _bound = false;
+
+  static void bind() {
+    if (_bound) return;
+    _bound = true;
+    transparency.addListener(_apply);
+    _apply();
+  }
+
+  static void setTransparency(double value) {
+    final next = value.clamp(0.0, 1.0);
+    if (next != transparency.value) {
+      transparency.value = next;
+    }
+  }
+
+  static void _apply() {
+    final t = transparency.value.clamp(0.0, 1.0);
+    double mix(double solid, double mid, double clear) => t >= 0.5
+        ? mid + (clear - mid) * ((t - 0.5) / 0.5)
+        : solid + (mid - solid) * (t / 0.5);
+    LiquidGlassTuning.instance.configure(
+      tint: mix(1.85, 1.0, 0.08),
+      haze: mix(1.8, 1.0, 0.08),
+      contrast: mix(1.7, 1.0, 0.2),
+    );
+  }
+}
+
+/// AWE 液态玻璃参数（基于 prism_ui 默认 regular/pill 派生，但更通透、颜色跟随背景）：
+/// 之前直接套用 prism 默认值时 contrast 高达 ±0.4、tint 0.48~0.62，会让玻璃在
+/// 彩色视频/白底上被“加厚”成不透明黑灰；这里降低 tint 与 contrast、提高饱和度，
+/// 让背后的绿色/彩色透进玻璃；浅色（白霜）与深色（中性烟熏，不再带固定蓝调）
+/// 分别设计、明确区分。深色 tint 用中性墨黑而不是主题蓝灰，避免视频本身没颜色
+/// 时玻璃也反射出固定蓝/绿色。
+abstract final class AweGlassStyle {
+  static LiquidGlassStyle regular(ColorScheme scheme) {
+    final base = LiquidGlassStyle.regular(scheme);
+    if (scheme.brightness == Brightness.dark) {
+      return base.copyWith(
+        tint: const Color(0xFF121317).withValues(alpha: 0.30),
+        contrast: -0.05,
+        saturation: 1.55,
+        brightness: 1.04,
+        rim: 0.50,
+        rimWidth: 1.3,
+        rimTail: 0.25,
+        rimFocus: 1,
+        rimAdded: 0.46,
+      );
+    }
+    return base.copyWith(
+      tint: const Color(0x4DFFFFFF),
+      contrast: 0.05,
+      saturation: 1.80,
+      brightness: 1.02,
+      rim: 0.40,
+      rimWidth: 1.3,
+      rimTail: 0.24,
+      hairline: 0.36,
+    );
+  }
+
+  static LiquidGlassStyle pill(ColorScheme scheme) {
+    final base = LiquidGlassStyle.pill(scheme);
+    if (scheme.brightness == Brightness.dark) {
+      return base.copyWith(
+        tint: const Color(0xFF121317).withValues(alpha: 0.26),
+        contrast: -0.05,
+        haze: 0.44,
+        hazeBlur: 11,
+        saturation: 1.45,
+        brightness: 1.04,
+        rim: 0.52,
+      );
+    }
+    return base.copyWith(
+      tint: const Color(0x47FFFFFF),
+      contrast: 0.05,
+      haze: 0.48,
+      hazeBlur: 11,
+      saturation: 1.80,
+      brightness: 1.02,
+      hairline: 0.44,
+    );
+  }
+}
+
 /// 对齐 FlClash status_badge.dart:52 的 LiquidGlassStyle.lerp 平滑插值包装
 class AweGlassStyleTween extends ImplicitlyAnimatedWidget {
   const AweGlassStyleTween({
     super.key,
     required this.style,
     required this.borderRadius,
-    this.steadyFrost = false,
     this.pressed = false,
     this.glow,
     this.shadows = const [],
@@ -106,7 +205,6 @@ class AweGlassStyleTween extends ImplicitlyAnimatedWidget {
 
   final LiquidGlassStyle style;
   final BorderRadius borderRadius;
-  final bool steadyFrost;
   final bool pressed;
   final LiquidGlassGlow? glow;
   final List<BoxShadow> shadows;
@@ -140,7 +238,6 @@ class _AweGlassStyleTweenState
       shadows: widget.shadows,
       pressed: widget.glow == null ? widget.pressed : false,
       glow: widget.glow,
-      steadyFrost: widget.steadyFrost,
       child: widget.child,
     );
   }
@@ -168,8 +265,6 @@ class AweGlassPill extends StatelessWidget {
     this.elastic = true,
     this.pullPastEdges = false,
     this.maxGrowth = 12,
-    this.steadyFrost = false,
-    this.tintColor,
     this.style,
     this.shadows = const [],
   });
@@ -182,8 +277,6 @@ class AweGlassPill extends StatelessWidget {
   final bool elastic;
   final bool pullPastEdges;
   final double maxGrowth;
-  final bool steadyFrost;
-  final Color? tintColor;
   final LiquidGlassStyle? style;
   final List<BoxShadow> shadows;
 
@@ -191,16 +284,11 @@ class AweGlassPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = ColorScheme.of(context);
     final radius = borderRadius ?? BorderRadius.circular((height ?? 44) / 2);
-    final resolvedStyle = style ??
-        (tintColor != null
-            ? LiquidGlassStyle.tinted(scheme, tintColor!)
-            : LiquidGlassStyle.pill(scheme));
 
     Widget pane = _PressableGlassPane(
-      style: resolvedStyle,
+      style: style ?? AweGlassStyle.pill(scheme),
       borderRadius: radius,
       shadows: shadows,
-      steadyFrost: steadyFrost,
       onTap: onTap,
       child: SizedBox(
         height: height,
@@ -230,7 +318,6 @@ class _PressableGlassPane extends StatefulWidget {
     required this.style,
     required this.borderRadius,
     required this.shadows,
-    required this.steadyFrost,
     this.onTap,
     required this.child,
   });
@@ -238,7 +325,6 @@ class _PressableGlassPane extends StatefulWidget {
   final LiquidGlassStyle style;
   final BorderRadius borderRadius;
   final List<BoxShadow> shadows;
-  final bool steadyFrost;
   final VoidCallback? onTap;
   final Widget child;
 
@@ -255,7 +341,6 @@ class _PressableGlassPaneState extends State<_PressableGlassPane> {
       style: widget.style,
       borderRadius: widget.borderRadius,
       shadows: widget.shadows,
-      steadyFrost: widget.steadyFrost,
       pressed: _pressed,
       child: widget.child,
     );
@@ -279,34 +364,30 @@ class AweGlassSurface extends StatelessWidget {
     super.key,
     required this.child,
     required this.borderRadius,
-    this.steadyFrost = false,
     this.pressed = false,
     this.glow,
     this.shadows = const [],
     this.tintColor,
+    this.styleOverride,
   });
 
   final Widget child;
   final BorderRadius borderRadius;
-  final bool steadyFrost;
   final bool pressed;
   final LiquidGlassGlow? glow;
   final List<BoxShadow> shadows;
   final Color? tintColor;
+  final LiquidGlassStyle? styleOverride;
 
   @override
   Widget build(BuildContext context) {
     final scheme = ColorScheme.of(context);
-    final style = tintColor != null
-        ? LiquidGlassStyle.tinted(scheme, tintColor!)
-        : LiquidGlassStyle.regular(scheme);
     return AweGlassStyleTween(
-      style: style,
+      style: styleOverride ?? AweGlassStyle.regular(scheme),
       borderRadius: borderRadius,
       shadows: shadows,
       pressed: pressed,
       glow: glow,
-      steadyFrost: steadyFrost,
       child: child,
     );
   }

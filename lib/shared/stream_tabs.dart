@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../app/models.dart';
 import '../app/router.dart';
@@ -11,30 +11,40 @@ import 'glass_surface.dart';
 /// 1:1 复刻 Awe/Shared/StreamTabs.swift + TextTab.swift：
 /// 原版是纯文字大字行（当前为正文色，其余压淡），没有任何液态玻璃底！
 class StreamTabs extends StatelessWidget {
-  const StreamTabs({super.key, this.onCityTap, this.onLiveTap});
+  const StreamTabs({
+    super.key,
+    this.onCityTap,
+    this.onLiveTap,
+    this.onReselect,
+  });
 
   final VoidCallback? onCityTap;
   final VoidCallback? onLiveTap;
+
+  /// 再次点击当前频道（如推荐）时回到顶部
+  final VoidCallback? onReselect;
 
   @override
   Widget build(BuildContext context) {
     final router = RouterScope.of(context);
     final scheme = ColorScheme.of(context);
+    // 对齐 iOS StreamOrder：按用户排序 + 隐藏后的频道顺序渲染
+    final streams = router.shownStreams;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (int i = 0; i < StreamKind.values.length; i++) ...[
+        for (int i = 0; i < streams.length; i++) ...[
           if (i > 0) const SizedBox(width: 14),
           _TextTab(
-            title: StreamKind.values[i].title,
-            isOn: router.stream == StreamKind.values[i],
-            showCityArrow: StreamKind.values[i] == StreamKind.nearby &&
-                router.stream == StreamKind.nearby,
+            title: streams[i].title,
+            isOn: router.stream == streams[i],
+            showCityArrow:
+                streams[i] == StreamKind.nearby && router.stream == StreamKind.nearby,
             activeColor: scheme.onSurface,
             inactiveColor: scheme.onSurface.withValues(alpha: 0.34),
             onTap: () {
-              final s = StreamKind.values[i];
+              final s = streams[i];
               HapticFeedback.selectionClick();
               if (s == StreamKind.live && onLiveTap != null) {
                 onLiveTap!();
@@ -42,6 +52,10 @@ class StreamTabs extends StatelessWidget {
               }
               if (s == StreamKind.nearby && router.stream == StreamKind.nearby) {
                 onCityTap?.call();
+                return;
+              }
+              if (s == router.stream) {
+                onReselect?.call();
                 return;
               }
               router.setStream(s);
@@ -97,7 +111,7 @@ class _TextTab extends StatelessWidget {
                 ),
                 if (showCityArrow) ...[
                   const SizedBox(width: 3),
-                  GlyphIcon(
+                  Icon(
                     AweGlyphs.chevronDown,
                     size: 13,
                     color: color,
@@ -112,111 +126,221 @@ class _TextTab extends StatelessWidget {
   }
 }
 
-/// 1:1 复刻 Awe/Shared/StreamTabs.swift 的 StreamFlash：
-/// 只有看视频左右划换流时浮现的这颗胶囊才有 .glassEffect(.regular.tint(.black.opacity(0.15)))
-class StreamFlash extends StatelessWidget {
-  const StreamFlash({
+/// 1:1 复刻 Awe/Shared/StreamTabs.swift 的 ChannelBar：
+/// 顶部左侧一颗液态玻璃胶囊，平时只显示当前频道；左右滑动换频道或点击时展开成最多 3 个频道，
+/// 停 1 秒自动收回。用 AnimatedSize + prism 弹簧做展开动画，不再直接平铺全部频道。
+class ChannelBar extends StatefulWidget {
+  const ChannelBar({
     super.key,
-    required this.stream,
-    required this.visible,
-    this.onTap,
+    this.swiping = false,
+    this.expandSignal = 0,
+    this.onCityTap,
+    this.onExpandedChanged,
   });
 
-  final StreamKind stream;
-  final bool visible;
-  final VoidCallback? onTap;
+  /// 正在横滑换频道：保持展开
+  final bool swiping;
+
+  /// 每次切换频道递增，触发一次展开 + 延时收起
+  final int expandSignal;
+  final VoidCallback? onCityTap;
+  final ValueChanged<bool>? onExpandedChanged;
+
+  @override
+  State<ChannelBar> createState() => _ChannelBarState();
+}
+
+class _ChannelBarState extends State<ChannelBar> {
+  bool _expanded = false;
+  Timer? _collapseTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.swiping) _show();
+  }
+
+  @override
+  void didUpdateWidget(ChannelBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.swiping && !oldWidget.swiping) {
+      _show();
+    } else if (!widget.swiping && oldWidget.swiping) {
+      _hideLater();
+    }
+    if (widget.expandSignal != oldWidget.expandSignal) {
+      _show();
+      _hideLater();
+    }
+  }
+
+  @override
+  void dispose() {
+    _collapseTimer?.cancel();
+    super.dispose();
+  }
+
+  void _setExpanded(bool value) {
+    if (_expanded == value) return;
+    setState(() => _expanded = value);
+    widget.onExpandedChanged?.call(value);
+  }
+
+  void _show() {
+    _collapseTimer?.cancel();
+    _setExpanded(true);
+  }
+
+  void _hideLater() {
+    _collapseTimer?.cancel();
+    _collapseTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted || widget.swiping) return;
+      _setExpanded(false);
+    });
+  }
+
+  void _toggle() {
+    if (_expanded) {
+      _collapseTimer?.cancel();
+      _setExpanded(false);
+    } else {
+      _show();
+      _hideLater();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.of(context);
-    // 对齐 StreamTabs.swift:69-95：y: -8 位移淡入淡出 + 标题切换 + 底部频道指示胶囊点
-    return AweGlassFade(
-      visible: visible,
-      duration: const Duration(milliseconds: 280),
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(end: visible ? 1.0 : 0.0),
-        duration: const Duration(milliseconds: 280),
-        curve: AweMotion.springCurve(AweMotion.travel),
-        builder: (context, t, child) {
-          final clamped = t.clamp(0.0, 1.0);
-          return Transform.translate(
-            offset: Offset(0, -8 * (1 - clamped)),
-            child: Transform.scale(
-              scale: 0.92 + 0.08 * clamped,
-              child: child,
-            ),
-          );
-        },
+    final router = RouterScope.of(context);
+    final all = router.shownStreams;
+    final current = router.stream;
+    // 展开时露出的三个：当前这个尽量居中，到头就贴边
+    List<StreamKind> window;
+    if (all.length > 3 && all.contains(current)) {
+      final i = all.indexOf(current);
+      final start = (i - 1).clamp(0, all.length - 3);
+      window = all.sublist(start, start + 3);
+    } else {
+      window = all;
+    }
+    final visible = _expanded ? window : [current];
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 340),
+      curve: AweMotion.springCurve(AweMotion.travel, seconds: 0.34),
+      alignment: Alignment.centerLeft,
+      clipBehavior: Clip.none,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _toggle,
         child: AweGlassPill(
-  steadyFrost: true,
-          height: 46,
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          style: LiquidGlassStyle.regular(scheme).copyWith(
-            tint: const Color(0x26000000),
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 15),
+          borderRadius: BorderRadius.circular(20),
+          elastic: true,
+          maxGrowth: 6,
+          onTap: _toggle,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (int i = 0; i < visible.length; i++) ...[
+                if (i > 0) const SizedBox(width: 16),
+                _ChannelTab(
+                  key: ValueKey(visible[i]),
+                  title: visible[i].title,
+                  isOn: visible[i] == current,
+                  showCityArrow: visible[i] == StreamKind.nearby &&
+                      visible[i] == current &&
+                      router.nearbyCityName.isNotEmpty,
+                  onTap: () {
+                    final s = visible[i];
+                    HapticFeedback.selectionClick();
+                    if (s == StreamKind.nearby && s == current) {
+                      widget.onCityTap?.call();
+                      return;
+                    }
+                    if (s != current) {
+                      router.setStream(s);
+                    }
+                    _show();
+                    _hideLater();
+                  },
+                ),
+              ],
+            ],
           ),
-          onTap: onTap,
-          child: Column(
+        ),
+      ),
+    );
+  }
+}
+
+class _ChannelTab extends StatelessWidget {
+  const _ChannelTab({
+    super.key,
+    required this.title,
+    required this.isOn,
+    required this.showCityArrow,
+    required this.onTap,
+  });
+
+  final String title;
+  final bool isOn;
+  final bool showCityArrow;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: TweenAnimationBuilder<Color?>(
+        tween: ColorTween(
+          end: isOn ? const Color(0xFFFFFFFF) : const Color(0x8CFFFFFF),
+        ),
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        builder: (context, color, _) {
+          return Column(
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
-                        child: child,
-                      ),
-                    ),
-                    child: Text(
-                      stream.title,
-                      key: ValueKey(stream),
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        height: 1.15,
-                        color: Colors.white,
-                      ),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: isOn ? FontWeight.w700 : FontWeight.w500,
+                      height: 1.1,
+                      color: color,
                     ),
                   ),
-                  if (stream == StreamKind.nearby) ...[
-                    const SizedBox(width: 4),
-                    const GlyphIcon(
+                  if (showCityArrow) ...[
+                    const SizedBox(width: 2),
+                    Icon(
                       AweGlyphs.chevronDown,
-                      size: 11,
-                      color: Colors.white,
+                      size: 10,
+                      color: color,
                     ),
                   ],
                 ],
               ),
-              const SizedBox(height: 5),
-              // 对齐 StreamTabs.swift:79-81：当前频道 12×3 亮白胶囊，其余 4×3 半透圆点
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (int i = 0; i < StreamKind.values.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 4),
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      width: StreamKind.values[i] == stream ? 12 : 4,
-                      height: 3,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(
-                          alpha: StreamKind.values[i] == stream ? 1.0 : 0.35,
-                        ),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ],
-                ],
+              const SizedBox(height: 3),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+                width: isOn ? 15 : 0,
+                height: 2.5,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
             ],
-          ),
-        ),
+          );
+        },
       ),
     );
   }

@@ -3,7 +3,6 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'awe_glyphs.dart';
 import '../theme/palette.dart';
 
@@ -25,10 +24,13 @@ class PokeHeart {
 /// 管理狂戳飘心状态与生命周期（1 秒自动回收，不阻塞 UI 线程）
 class PokeHeartsController extends ChangeNotifier {
   final List<PokeHeart> hearts = [];
+  final Map<int, Timer> _timers = {};
   final math.Random _rng = math.Random();
   int _nextId = 0;
+  bool _disposed = false;
 
   void pop(Offset position, {double size = 88}) {
+    if (_disposed) return;
     final id = _nextId++;
     final tilt = (_rng.nextDouble() * 44.0) - 22.0; // -22° ~ +22°
     hearts.add(
@@ -42,10 +44,23 @@ class PokeHeartsController extends ChangeNotifier {
     HapticFeedback.mediumImpact();
     notifyListeners();
 
-    Timer(const Duration(milliseconds: 1000), () {
+    // 定时器登记在表里，dispose 时统一取消，避免页面退出后 notifyListeners 抛异常
+    _timers[id] = Timer(const Duration(milliseconds: 1000), () {
+      _timers.remove(id);
+      if (_disposed) return;
       hearts.removeWhere((h) => h.id == id);
       notifyListeners();
     });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    for (final t in _timers.values) {
+      t.cancel();
+    }
+    _timers.clear();
+    super.dispose();
   }
 }
 
@@ -60,12 +75,16 @@ class PokeDetector extends StatefulWidget {
     required this.controller,
     required this.onPoke,
     this.onSingleTap,
+    this.allowPoke,
     required this.child,
   });
 
   final PokeHeartsController controller;
   final ValueChanged<Offset> onPoke;
   final VoidCallback? onSingleTap;
+
+  /// 返回 false 时本次戳不飘心也不触发点赞（例如未登录时引导登录）
+  final bool Function()? allowPoke;
   final Widget child;
 
   @override
@@ -135,8 +154,11 @@ class _PokeDetectorState extends State<PokeDetector> {
 
     if (triggeredPoke) {
       _singleTapTimer?.cancel();
-      widget.controller.pop(e.localPosition);
-      widget.onPoke(e.localPosition);
+      final allowed = widget.allowPoke?.call() ?? true;
+      if (allowed) {
+        widget.controller.pop(e.localPosition);
+        widget.onPoke(e.localPosition);
+      }
       return;
     }
 
@@ -255,10 +277,9 @@ class _HeartBurstState extends State<_HeartBurst>
           ),
         );
       },
-      child: GlyphIcon(
+      child: Icon(
         AweGlyphs.heart,
         size: widget.heart.size,
-        fill: 1,
         color: AweColors.brand,
       ),
     );

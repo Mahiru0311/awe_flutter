@@ -24,3 +24,5 @@ linter:
 analyzer:
   exclude:
     - plugins/**
+    - build/**
+    - android/**

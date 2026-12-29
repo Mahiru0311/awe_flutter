@@ -2,8 +2,9 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:video_player/video_player.dart';
+import '../../app/models.dart';
 import '../../app/router.dart';
 import '../../core/app_feed.dart';
 import '../../shared/awe_animations.dart';
@@ -13,7 +14,8 @@ import '../../shared/glass_surface.dart';
 import '../../theme/palette.dart';
 
 /// 1:1 复刻 Awe/Listen/ListenScreen.swift：
-/// 后台/纯音频听抖音播放页（共享 RouterScope.posts 队列与真实封面/文案/作者信息）
+/// 后台/纯音频听抖音播放页 —— 使用 video_player 播放真实音频（musicUrl / videoUrl 兜底音轨），
+/// 真实进度/时长/倍速/拖动 seek，播完自动跳下一首（自动跳过无可播放源的作品）。
 class ListenScreen extends StatefulWidget {
   const ListenScreen({super.key, this.initialIndex = 0});
 
@@ -23,35 +25,262 @@ class ListenScreen extends StatefulWidget {
   State<ListenScreen> createState() => _ListenScreenState();
 }
 
-class _ListenScreenState extends State<ListenScreen> {
+class _ListenScreenState extends State<ListenScreen>
+    with WidgetsBindingObserver {
+  static const _rates = [1.0, 1.25, 1.5, 2.0];
+
   late int _index = widget.initialIndex;
-  bool _playing = true;
+  bool _playing = false;
+  bool _loading = false;
   double _progress = 0.0;
   double _rate = 1.0;
-  Timer? _timer;
+  int _loadToken = 0;
+  bool _resumeOnForeground = false;
+  bool _started = false;
+  bool _routeVisible = true;
+  bool _pausedByRoute = false;
+
+  VideoPlayerController? _ctrl;
+  Duration _duration = Duration.zero;
+  List<Post> _queue = const [];
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      if (!mounted || !_playing) return;
-      final posts = RouterScope.of(context).posts;
-      if (posts.isEmpty) return;
-      final post = posts[_index % posts.length];
-      final dur = post.durationSeconds > 0 ? post.durationSeconds : 60;
-      setState(() {
-        _progress += (0.25 * _rate) / dur;
-        if (_progress >= 1.0) {
-          _progress = 0.0;
-          _index = (_index + 1) % posts.length;
-        }
-      });
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _start();
     });
+  }
+
+  /// 被其它页面（设置 / 搜索 / 评论面板等）盖住时立即暂停音频，回来再续播，
+  /// 避免离开听抖音后还在背后出声。
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.of(context)?.isCurrent ?? true;
+    if (_routeVisible == visible) return;
+    _routeVisible = visible;
+    final ctrl = _ctrl;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    if (!visible) {
+      if (ctrl.value.isPlaying) {
+        _pausedByRoute = true;
+        ctrl.pause();
+        if (mounted) setState(() => _playing = false);
+      }
+    } else if (_pausedByRoute && !_resumeOnForeground) {
+      _pausedByRoute = false;
+      ctrl.play();
+      if (mounted) setState(() => _playing = true);
+    }
+  }
+
+  List<Post> _collectQueue(AppRouter router) {
+    final current = router.posts;
+    final base = current.isNotEmpty
+        ? current
+        : router.postsOf(StreamKind.recommended);
+    // 对齐 iOS Listener：跳过直播与无音源作品（图集/纯图文无音轨时用 videoUrl 兜底，仍无则跳过）
+    return base
+        .where((p) =>
+            !p.isLive &&
+            ((p.musicUrl ?? '').isNotEmpty || (p.videoUrl ?? '').isNotEmpty))
+        .toList();
+  }
+
+  void _start() {
+    if (_started) return;
+    _started = true;
+    final router = RouterScope.of(context, listen: false);
+    final queue = _collectQueue(router);
+    if (queue.isEmpty) {
+      setState(() {
+        _queue = const [];
+        _error = '暂无可播放内容';
+      });
+      return;
+    }
+    _queue = queue;
+    _index = widget.initialIndex.clamp(0, queue.length - 1);
+    _loadCurrent();
+  }
+
+  String _sourceOf(Post p) {
+    final music = (p.musicUrl ?? '').trim();
+    if (music.isNotEmpty) return music;
+    return (p.videoUrl ?? '').trim();
+  }
+
+  Future<void> _loadCurrent() async {
+    if (_queue.isEmpty) return;
+    final post = _queue[_index % _queue.length];
+    final url = _sourceOf(post);
+    if (url.isEmpty) {
+      _skipNext();
+      return;
+    }
+    final token = ++_loadToken;
+    final old = _ctrl;
+    _ctrl = null;
+    if (old != null) {
+      old.removeListener(_onVideoTick);
+      unawaited(old.dispose());
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+      _progress = 0.0;
+      _duration = Duration(
+        seconds: post.durationSeconds > 0 ? post.durationSeconds : 0,
+      );
+    });
+    try {
+      final ctrl = VideoPlayerController.networkUrl(
+        Uri.parse(url),
+        httpHeaders: AppFeed.mediaHeaders,
+      );
+      await ctrl.initialize();
+      if (!mounted || token != _loadToken) {
+        await ctrl.dispose();
+        return;
+      }
+      _ctrl = ctrl;
+      ctrl.addListener(_onVideoTick);
+      await ctrl.setPlaybackSpeed(_rate);
+      if (!_routeVisible) {
+        _pausedByRoute = true;
+        if (!mounted || token != _loadToken) return;
+        setState(() {
+          _loading = false;
+          _playing = false;
+        });
+        return;
+      }
+      await ctrl.play();
+      if (!mounted || token != _loadToken) return;
+      setState(() {
+        _loading = false;
+        _playing = true;
+      });
+    } catch (e) {
+      if (!mounted || token != _loadToken) return;
+      setState(() {
+        _loading = false;
+        _playing = false;
+        _error = '音频加载失败';
+      });
+      // 当前源失败时自动尝试下一首（最多一圈）
+      Future<void>.delayed(const Duration(milliseconds: 600), () {
+        if (mounted && token == _loadToken) _skipNext();
+      });
+    }
+  }
+
+  void _onVideoTick() {
+    final ctrl = _ctrl;
+    if (!mounted || ctrl == null) return;
+    final v = ctrl.value;
+    if (!v.isInitialized) return;
+    final dur = v.duration;
+    final pos = v.position;
+    final total = dur.inMilliseconds > 0 ? dur : _duration;
+    final progress =
+        total.inMilliseconds > 0 ? pos.inMilliseconds / total.inMilliseconds : 0.0;
+    final ended = total.inMilliseconds > 0 &&
+        pos.inMilliseconds >= total.inMilliseconds - 250 &&
+        !v.isPlaying;
+    if (ended) {
+      _skipNext();
+      return;
+    }
+    setState(() {
+      if (total.inMilliseconds > 0) _duration = total;
+      _progress = progress.clamp(0.0, 1.0);
+      _playing = v.isPlaying;
+    });
+  }
+
+  void _skipNext() {
+    if (_queue.length <= 1) {
+      // 单曲循环：回到开头重新播放
+      _ctrl?.seekTo(Duration.zero);
+      if (_routeVisible) _ctrl?.play();
+      return;
+    }
+    _index = (_index + 1) % _queue.length;
+    _loadCurrent();
+  }
+
+  void _skipPrev() {
+    if (_queue.isEmpty) return;
+    _index = (_index - 1 + _queue.length) % _queue.length;
+    _loadCurrent();
+  }
+
+  void _togglePlay() {
+    final ctrl = _ctrl;
+    if (ctrl == null || !ctrl.value.isInitialized) {
+      if (!_loading) _loadCurrent();
+      return;
+    }
+    if (ctrl.value.isPlaying) {
+      ctrl.pause();
+      setState(() => _playing = false);
+    } else {
+      ctrl.play();
+      setState(() => _playing = true);
+    }
+  }
+
+  void _cycleRate() {
+    final next = _rates[(_rates.indexOf(_rate) + 1) % _rates.length];
+    setState(() => _rate = next);
+    _ctrl?.setPlaybackSpeed(next);
+  }
+
+  void _seekFraction(double fraction) {
+    final f = fraction.clamp(0.0, 1.0);
+    setState(() => _progress = f);
+    final ctrl = _ctrl;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final total = _duration.inMilliseconds > 0
+        ? _duration
+        : ctrl.value.duration;
+    if (total.inMilliseconds <= 0) return;
+    ctrl.seekTo(Duration(milliseconds: (total.inMilliseconds * f).round()));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.paused) {
+      final ctrl = _ctrl;
+      if (ctrl != null &&
+          ctrl.value.isInitialized &&
+          ctrl.value.isPlaying) {
+        _resumeOnForeground = true;
+        ctrl.pause();
+      }
+    } else if (state == AppLifecycleState.resumed && _resumeOnForeground) {
+      _resumeOnForeground = false;
+      if (_routeVisible) _ctrl?.play();
+      _pausedByRoute = false;
+    }
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _loadToken++;
+    final ctrl = _ctrl;
+    _ctrl = null;
+    if (ctrl != null) {
+      ctrl.removeListener(_onVideoTick);
+      unawaited(ctrl.dispose());
+    }
     super.dispose();
   }
 
@@ -63,29 +292,56 @@ class _ListenScreenState extends State<ListenScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final router = RouterScope.of(context);
-    final posts = router.posts;
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-
-    if (posts.isEmpty) {
+    // 首次进入前的占位：保持订阅 router，队列为空时展示空态
+    if (_queue.isEmpty) {
       return Theme(
         data: AweTheme.dark(),
-        child: const Surface(
+        child: Surface(
           color: AweColors.pageDark,
           child: Center(
-            child: Text(
-              '暂无可播放内容',
-              style: TextStyle(color: Color(0x99FFFFFF), fontSize: 15),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _error ?? '暂无可播放内容',
+                  style: const TextStyle(
+                    color: Color(0x99FFFFFF),
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                AweGlassPill(
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  style: AweGlassStyle.regular(AweTheme.dark().colorScheme),
+                  onTap: () => Navigator.of(context).maybePop(),
+                  child: const Text(
+                    '返回',
+                    style: TextStyle(
+                      color: Color(0xFFFFFFFF),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
       );
     }
 
-    final post = posts[_index % posts.length];
-    final totalSec = post.durationSeconds > 0 ? post.durationSeconds : 60;
+    final post = _queue[_index % _queue.length];
+    final totalSec = (_duration.inMilliseconds > 0
+            ? (_duration.inMilliseconds / 1000).round()
+            : (post.durationSeconds > 0 ? post.durationSeconds : 0))
+        .clamp(1, 36000);
     final currentSec = (_progress * totalSec).round().clamp(0, totalSec);
+    final rateLabel = _rate == _rate.roundToDouble()
+        ? '${_rate.toInt()}x'
+        : '${_rate}x';
 
     return Theme(
       data: AweTheme.dark(),
@@ -119,14 +375,15 @@ class _ListenScreenState extends State<ListenScreen> {
                         AweGlassPill(
                           height: 40,
                           padding: EdgeInsets.zero,
-                          steadyFrost: true,
-                          style: LiquidGlassStyle.regular(AweTheme.dark().colorScheme),
+                          style: AweGlassStyle.regular(
+                            AweTheme.dark().colorScheme,
+                          ),
                           onTap: () => Navigator.of(context).maybePop(),
                           child: const SizedBox(
                             width: 40,
                             height: 40,
                             child: Center(
-                              child: GlyphIcon(
+                              child: Icon(
                                 AweGlyphs.back,
                                 size: 20,
                                 color: Color(0xFFFFFFFF),
@@ -147,16 +404,15 @@ class _ListenScreenState extends State<ListenScreen> {
                         AweGlassPill(
                           height: 40,
                           padding: const EdgeInsets.symmetric(horizontal: 12),
-                          steadyFrost: true,
-                          style: LiquidGlassStyle.regular(AweTheme.dark().colorScheme),
+                          style: AweGlassStyle.regular(
+                            AweTheme.dark().colorScheme,
+                          ),
                           onTap: () {
                             HapticFeedback.selectionClick();
-                            setState(() {
-                              _rate = _rate >= 2.0 ? 1.0 : _rate + 0.5;
-                            });
+                            _cycleRate();
                           },
                           child: Text(
-                            '${_rate == _rate.roundToDouble() ? _rate.toInt() : _rate}x',
+                            rateLabel,
                             style: const TextStyle(
                               color: Color(0xFFFFFFFF),
                               fontSize: 13,
@@ -187,27 +443,48 @@ class _ListenScreenState extends State<ListenScreen> {
                         ],
                       ),
                       clipBehavior: Clip.antiAlias,
-                      child: post.coverUrl != null && post.coverUrl!.isNotEmpty
-                          ? Image.network(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (post.coverUrl != null &&
+                              post.coverUrl!.isNotEmpty)
+                            Image.network(
                               post.coverUrl!,
                               cacheWidth: 640,
                               headers: AppFeed.mediaHeaders,
                               fit: BoxFit.cover,
                               errorBuilder: (_, __, ___) => const Center(
-                                child: GlyphIcon(
+                                child: Icon(
                                   AweGlyphs.headphones,
                                   size: 64,
                                   color: Color(0x88FFFFFF),
                                 ),
                               ),
                             )
-                          : const Center(
-                              child: GlyphIcon(
+                          else
+                            const Center(
+                              child: Icon(
                                 AweGlyphs.headphones,
                                 size: 64,
                                 color: Color(0x88FFFFFF),
                               ),
                             ),
+                          if (_loading)
+                            const Align(
+                              alignment: Alignment.bottomCenter,
+                              child: Padding(
+                                padding: EdgeInsets.only(bottom: 14),
+                                child: Text(
+                                  '正在加载音频…',
+                                  style: TextStyle(
+                                    color: Color(0xCCFFFFFF),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 28),
                     // 标题与作者
@@ -227,10 +504,7 @@ class _ListenScreenState extends State<ListenScreen> {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        AweAvatar(
-                          author: post.author,
-                          size: 22,
-                        ),
+                        AweAvatar(author: post.author, size: 22),
                         const SizedBox(width: 8),
                         Text(
                           post.author.name,
@@ -246,18 +520,17 @@ class _ListenScreenState extends State<ListenScreen> {
                     LayoutBuilder(
                       builder: (context, constraints) {
                         final w = constraints.maxWidth;
+                        void seekTo(double dx) =>
+                            _seekFraction(dx / w);
                         return GestureDetector(
                           behavior: HitTestBehavior.opaque,
-                          onHorizontalDragUpdate: (d) {
-                            final next =
-                                (d.localPosition.dx / w).clamp(0.0, 1.0);
-                            setState(() => _progress = next);
+                          onHorizontalDragUpdate: (d) =>
+                              seekTo(d.localPosition.dx),
+                          onHorizontalDragEnd: (_) {
+                            final ctrl = _ctrl;
+                            if (ctrl != null && _playing) ctrl.play();
                           },
-                          onTapDown: (d) {
-                            final next =
-                                (d.localPosition.dx / w).clamp(0.0, 1.0);
-                            setState(() => _progress = next);
-                          },
+                          onTapDown: (d) => seekTo(d.localPosition.dx),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             child: Stack(
@@ -312,21 +585,18 @@ class _ListenScreenState extends State<ListenScreen> {
                         AweGlassPill(
                           height: 52,
                           padding: EdgeInsets.zero,
-                          steadyFrost: true,
-                          style: LiquidGlassStyle.regular(AweTheme.dark().colorScheme),
+                          style: AweGlassStyle.regular(
+                            AweTheme.dark().colorScheme,
+                          ),
                           onTap: () {
                             HapticFeedback.selectionClick();
-                            setState(() {
-                              _index = (_index - 1 + posts.length) % posts.length;
-                              _progress = 0.0;
-                              _playing = true;
-                            });
+                            _skipPrev();
                           },
                           child: const SizedBox(
                             width: 52,
                             height: 52,
                             child: Center(
-                              child: GlyphIcon(
+                              child: Icon(
                                 AweGlyphs.back,
                                 size: 22,
                                 color: Color(0xFFFFFFFF),
@@ -338,20 +608,22 @@ class _ListenScreenState extends State<ListenScreen> {
                         AweGlassPill(
                           height: 68,
                           padding: EdgeInsets.zero,
-                          steadyFrost: true,
-                          style: LiquidGlassStyle.regular(AweTheme.dark().colorScheme),
+                          style: AweGlassStyle.regular(
+                            AweTheme.dark().colorScheme,
+                          ),
                           onTap: () {
                             HapticFeedback.lightImpact();
-                            setState(() => _playing = !_playing);
+                            _togglePlay();
                           },
                           child: SizedBox(
                             width: 68,
                             height: 68,
                             child: Center(
                               child: AweSymbolReplace(
-                                glyph: _playing ? AweGlyphs.pause : AweGlyphs.play,
+                                glyph: _playing
+                                    ? AweGlyphs.pause
+                                    : AweGlyphs.play,
                                 size: 28,
-                                fill: 1,
                                 color: const Color(0xFFFFFFFF),
                               ),
                             ),
@@ -361,21 +633,18 @@ class _ListenScreenState extends State<ListenScreen> {
                         AweGlassPill(
                           height: 52,
                           padding: EdgeInsets.zero,
-                          steadyFrost: true,
-                          style: LiquidGlassStyle.regular(AweTheme.dark().colorScheme),
+                          style: AweGlassStyle.regular(
+                            AweTheme.dark().colorScheme,
+                          ),
                           onTap: () {
                             HapticFeedback.selectionClick();
-                            setState(() {
-                              _index = (_index + 1) % posts.length;
-                              _progress = 0.0;
-                              _playing = true;
-                            });
+                            _skipNext();
                           },
                           child: const SizedBox(
                             width: 52,
                             height: 52,
                             child: Center(
-                              child: GlyphIcon(
+                              child: Icon(
                                 AweGlyphs.forward,
                                 size: 22,
                                 color: Color(0xFFFFFFFF),

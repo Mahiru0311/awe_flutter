@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
+import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../app/models.dart';
 import '../core/app_feed.dart';
@@ -9,9 +9,15 @@ import '../shared/awe_avatar.dart';
 import '../shared/awe_glyphs.dart';
 import '../theme/palette.dart';
 
+int wallColumnsFor(double width) {
+  if (width >= 1000) return 4;
+  if (width >= 680) return 3;
+  return 2;
+}
+
 /// 对应 Awe/Shared/CardWall.swift 的响应式瀑布流（手机 2 列 / 平板 3-4 列）
-/// 每张卡片直接复用 prism_ui 的 OpenContainer(transition: OpenContainerTransition.zoom)，
-/// 实现 1:1 iOS 27 卡片原地缩放展开到 WatchScreen + 跟手下拉/侧滑缩回原位！
+/// 使用 flutter_staggered_grid_view 的最短列 Masonry 布局（对齐 iOS Shelf），
+/// 每张卡片复用 prism_ui 的 OpenContainer(zoom) 原地缩放展开到 WatchScreen。
 class CardWall extends StatelessWidget {
   const CardWall({
     super.key,
@@ -22,44 +28,61 @@ class CardWall extends StatelessWidget {
   final List<Post> posts;
   final ValueChanged<int>? onBeforeOpen;
 
-  int _columnsFor(double width) {
-    if (width >= 1000) return 4;
-    if (width >= 680) return 3;
-    return 2;
-  }
-
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final cols = _columnsFor(constraints.maxWidth);
-        const gap = 10.0;
-        final buckets = List.generate(cols, (_) => <int>[]);
-        for (int i = 0; i < posts.length; i++) {
-          buckets[i % cols].add(i);
-        }
+        final cols = wallColumnsFor(constraints.maxWidth);
+        return MasonryGridView.count(
+          crossAxisCount: cols,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.zero,
+          itemCount: posts.length,
+          itemBuilder: (context, index) => _WallCard(
+            post: posts[index],
+            index: index,
+            posts: posts,
+            onBeforeOpen: onBeforeOpen,
+          ),
+        );
+      },
+    );
+  }
+}
 
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (int c = 0; c < cols; c++) ...[
-              if (c > 0) const SizedBox(width: gap),
-              Expanded(
-                child: Column(
-                  children: [
-                    for (final index in buckets[c]) ...[
-                      _WallCard(
-                        post: posts[index],
-                        index: index,
-                        onBeforeOpen: onBeforeOpen,
-                      ),
-                      const SizedBox(height: gap),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ],
+/// Sliver 版本瀑布流：真正懒加载（只构建视口附近卡片），供首页多面墙使用
+class CardWallSliver extends StatelessWidget {
+  const CardWallSliver({
+    super.key,
+    required this.posts,
+    this.onBeforeOpen,
+  });
+
+  final List<Post> posts;
+  final ValueChanged<int>? onBeforeOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        final cols = wallColumnsFor(constraints.crossAxisExtent);
+        if (posts.isEmpty) {
+          return const SliverToBoxAdapter(child: SizedBox(height: 240));
+        }
+        return SliverMasonryGrid.count(
+          crossAxisCount: cols,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childCount: posts.length,
+          itemBuilder: (context, index) => _WallCard(
+            post: posts[index],
+            index: index,
+            posts: posts,
+            onBeforeOpen: onBeforeOpen,
+          ),
         );
       },
     );
@@ -70,11 +93,13 @@ class _WallCard extends StatelessWidget {
   const _WallCard({
     required this.post,
     required this.index,
+    required this.posts,
     this.onBeforeOpen,
   });
 
   final Post post;
   final int index;
+  final List<Post> posts;
   final ValueChanged<int>? onBeforeOpen;
 
   @override
@@ -87,7 +112,11 @@ class _WallCard extends StatelessWidget {
     return OpenContainer<void>(
       closedShape: shape,
       transition: OpenContainerTransition.zoom,
-      openBuilder: (context, close) => WatchScreen(initialIndex: index),
+      // 对齐 iOS CardWall.swift：从选中卡片进入时以当前墙作品列表为队列起点
+      openBuilder: (context, close) => WatchScreen(
+        initialIndex: index,
+        overridePosts: posts,
+      ),
       closedBuilder: (context, open) {
         return ElasticPress(
           maxGrowth: 6,
@@ -176,10 +205,9 @@ class _WallCard extends StatelessWidget {
                                       shape: BoxShape.circle,
                                     ),
                                     alignment: Alignment.center,
-                                    child: const GlyphIcon(
+                                    child: const Icon(
                                       AweGlyphs.play,
                                       size: 11,
-                                      fill: 1,
                                       color: Colors.white,
                                     ),
                                   ),
@@ -232,8 +260,8 @@ class _WallCard extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            GlyphIcon(
-                              AweGlyphs.heart,
+                            Icon(
+                              AweGlyphs.heartOutline,
                               size: 13,
                               color: scheme.onSurfaceVariant,
                             ),

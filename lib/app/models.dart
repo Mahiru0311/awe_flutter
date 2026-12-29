@@ -40,6 +40,13 @@ class Author {
   final String? uid;
 }
 
+/// 对应 iOS AweCore Gear / Quality：一条视频的某档清晰度
+class VideoQuality {
+  const VideoQuality({required this.title, required this.url});
+  final String title;
+  final String url;
+}
+
 /// 对应 DouyinBridge.swift 的真实评论结构（DYComment）
 class CommentItem {
   const CommentItem({
@@ -52,6 +59,10 @@ class CommentItem {
     this.replies = 0,
     this.ip,
     this.userDigged = false,
+    this.imageUrls = const [],
+    this.replyToName,
+    this.uid,
+    this.isAuthor = false,
   });
 
   final String id;
@@ -63,6 +74,26 @@ class CommentItem {
   final int replies;
   final String? ip;
   final bool userDigged;
+  final List<String> imageUrls;
+  final String? replyToName;
+  final String? uid;
+  final bool isAuthor;
+
+  CommentItem copyWith({int? digg, bool? userDigged}) => CommentItem(
+        id: id,
+        text: text,
+        name: name,
+        avatarUrl: avatarUrl,
+        digg: digg ?? this.digg,
+        time: time,
+        replies: replies,
+        ip: ip,
+        userDigged: userDigged ?? this.userDigged,
+        imageUrls: imageUrls,
+        replyToName: replyToName,
+        uid: uid,
+        isAuthor: isAuthor,
+      );
 
   String get likesLabel =>
       digg >= 10000 ? '${(digg / 10000).toStringAsFixed(1)}万' : '$digg';
@@ -112,6 +143,7 @@ class Post {
     this.userDigged = false,
     this.isCollected = false,
     this.isReal = false,
+    this.qualities = const [],
   });
 
   final String id;
@@ -136,6 +168,7 @@ class Post {
   final bool userDigged;
   final bool isCollected;
   final bool isReal;
+  final List<VideoQuality> qualities;
 
   /// 对应 DouyinBridge.swift:59：107 = 西瓜视频 → 1，其余 0
   int get diggItemType => awemeType == 107 ? 1 : 0;
