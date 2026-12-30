@@ -188,7 +188,8 @@ class _DanmakuLayerState extends State<DanmakuLayer>
                 (usable / lanes).clamp(18.0, 44.0),
               );
               final maxShift = math.max(0.0, usable - lanes * laneH);
-              final top = bandTop + widget.vertical.clamp(-1.0, 1.0) * maxShift;
+              final vFrac = (widget.vertical.clamp(-1.0, 1.0) + 1.0) * 0.5;
+              final top = bandTop + vFrac * maxShift;
               final schedule = _scheduleFor(
                 width: w,
                 top: top,

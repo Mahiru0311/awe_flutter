@@ -86,17 +86,18 @@ class LiveRoom {
   /// 对齐 iOS LiveRoom.liveStreams：优先 HLS 高清线路，再退回 FLV / 其它 HLS
   List<String> get streamUrls {
     final out = <String>[];
-    for (final k in const ['HD1', 'FULL_HD1', 'SD2', 'SD1']) {
+    final hlsKeys = hls.keys.toList()..sort();
+    for (final k in ['HD1', 'FULL_HD1', 'ORIGIN', 'SD2', 'SD1', ...hlsKeys]) {
       final u = hls[k];
       if (u != null && u.isNotEmpty && !out.contains(u)) out.add(u);
+    }
+    for (final u in hls.values) {
+      if (u.isNotEmpty && !out.contains(u)) out.add(u);
     }
     final flvKeys = flv.keys.toList()..sort();
     for (final k in ['HD1', 'FULL_HD1', 'SD2', 'SD1', ...flvKeys]) {
       final u = flv[k];
       if (u != null && u.isNotEmpty && !out.contains(u)) out.add(u);
-    }
-    for (final u in hls.values) {
-      if (u.isNotEmpty && !out.contains(u)) out.add(u);
     }
     for (final u in flv.values) {
       if (u.isNotEmpty && !out.contains(u)) out.add(u);

@@ -173,14 +173,26 @@ class DouyinBridge extends ChangeNotifier {
       'id': awemeId,
       'dur': '${durationMs <= 0 ? 60000 : durationMs}',
     });
-    final list = jsonDecode(raw) as List<dynamic>;
+    final decoded = jsonDecode(raw);
+    List<dynamic> list;
+    if (decoded is Map<String, dynamic>) {
+      final status = (decoded['status'] as num?)?.toInt() ?? 0;
+      if (status != 200) {
+        throw Exception('弹幕加载失败（HTTP $status）');
+      }
+      list = (decoded['items'] as List<dynamic>?) ?? const [];
+    } else if (decoded is List<dynamic>) {
+      list = decoded;
+    } else {
+      throw Exception('弹幕响应格式异常');
+    }
     return list
         .whereType<Map<String, dynamic>>()
         .map(
           (m) => (
             id: (m['id'] ?? '').toString(),
             text: (m['text'] ?? '').toString(),
-            offsetSec: ((m['offset'] as num?)?.toDouble() ?? 0) / 1000.0,
+            offsetSec: ((m['offset'] as num?)?.toDouble() ?? double.tryParse('${m['offset']}') ?? 0) / 1000.0,
           ),
         )
         .where((e) => e.text.isNotEmpty)
@@ -348,14 +360,16 @@ return JSON.stringify(users);
 ''';
 
   static const String _danmakuGetJS = r'''
+await window.__aweSdkReady(6000);
 const r = await window.__aweReq('GET', '/aweme/v1/web/danmaku/get_v2/?' + window.__aweQ({
   app_name: 'aweme', format: 'json', group_id: __a.id, item_id: __a.id, start_time: '0', end_time: __a.dur, duration: __a.dur
 }));
-const d = window.__aweParse(r.t) || {};
+const d = window.__aweParse(r.t);
+if (!d) return JSON.stringify({ status: r.s === 200 ? 403 : r.s, items: [] });
 const list = (d.danmaku_list || []).filter(Boolean).map(x => ({
-  id: String(x.danmaku_id || x.id || ''), text: x.text || '', offset: x.offset_time || 0
+  id: String(x.danmaku_id || x.id || ''), text: x.text || '', offset: Number(x.offset_time) || 0
 }));
-return JSON.stringify(list);
+return JSON.stringify({ status: r.s, items: list });
 ''';
 
   static const String _danmakuPostJS = r'''
@@ -772,11 +786,19 @@ return JSON.stringify({ items: list, cursor: String(d.max_cursor ?? d.cursor ?? 
         );
       }
     }
+    final rawCursor = map['cursor'];
+    final parsedCursor = rawCursor is num
+        ? rawCursor.toInt()
+        : int.tryParse('$rawCursor') ?? 0;
+    final rawTotal = map['total'];
+    final parsedTotal = rawTotal is num
+        ? rawTotal.toInt()
+        : int.tryParse('$rawTotal') ?? items.length;
     return CommentPage(
       items: items,
-      cursor: (map['cursor'] as num?)?.toInt() ?? 0,
-      hasMore: map['hasMore'] == true,
-      total: (map['total'] as num?)?.toInt() ?? items.length,
+      cursor: parsedCursor,
+      hasMore: map['hasMore'] == true || map['hasMore'] == 1 || map['hasMore'] == '1',
+      total: parsedTotal > 0 ? parsedTotal : items.length,
     );
   }
 
@@ -1239,7 +1261,7 @@ const items = (d.comments || []).map(c => ({
   images: (c.image_list || []).map(x => img(x.medium_url) || img(x.thumb_url) || img(x.crop_url) || img(x.origin_url) || img(x.origin_url)).filter(Boolean),
   sticker: c.sticker ? (img(c.sticker.static_url) || img(c.sticker.animate_url)) : null
 })).filter(x => x.id);
-return JSON.stringify({ status: r.s, items, cursor: d.cursor || 0, hasMore: !!d.has_more, total: d.total || 0 });
+return JSON.stringify({ status: r.s, items, cursor: Number(d.cursor) || 0, hasMore: d.has_more === true || d.has_more === 1 || d.has_more === '1', total: Number(d.total) || 0 });
 ''';
 
   static const String _diggJS = r'''

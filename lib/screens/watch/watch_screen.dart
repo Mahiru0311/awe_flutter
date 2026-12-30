@@ -84,6 +84,7 @@ class _WatchScreenState extends State<WatchScreen>
 
   // 弹幕
   bool _danmakuOn = true;
+  bool _danmakuPanelOpen = false;
   int _danmakuLanes = 4;
   DanmakuColorMode _danmakuColorMode = DanmakuColorMode.solid;
   double _danmakuFontSize = 17;
@@ -300,7 +301,7 @@ class _WatchScreenState extends State<WatchScreen>
         .catchError((_) {
           if (!mounted) return;
           _danmakuLoading.remove(id);
-          _danmakuCache[id] = const [];
+          // 失败时不写入空缓存，避免 SDK 尚未就绪时永久无弹幕。
         });
   }
 
@@ -853,6 +854,7 @@ class _WatchScreenState extends State<WatchScreen>
 
     return PopScope(
       canPop:
+          !_danmakuPanelOpen &&
           !_showsPanel &&
           !_clean &&
           !_writes &&
@@ -861,7 +863,9 @@ class _WatchScreenState extends State<WatchScreen>
           !_qualityOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_qualityOpen) {
+        if (_danmakuPanelOpen) {
+          setState(() => _danmakuPanelOpen = false);
+        } else if (_qualityOpen) {
           setState(() => _qualityOpen = false);
         } else if (_wheelCenter != null) {
           _cancelWheel();
@@ -1044,6 +1048,7 @@ class _WatchScreenState extends State<WatchScreen>
                                   playbackSpeed: _boost ?? _rate,
                                   muted: _muted,
                                   videoUrlOverride: itemQuality?.url,
+                                  dynamicGlass: router.glassDynamic,
                                   // 前后相邻页都预热（参考 flutter_video_feed 的 3 路控制器缓存）：
                                   // 回滑上一页时播放器已就绪，不再现建 ExoPlayer 造成卡顿。
                                   preload: idx == cur + 1 || idx == cur - 1,
@@ -1257,6 +1262,11 @@ class _WatchScreenState extends State<WatchScreen>
                                   bottom: 4,
                                 ),
                                 child: DanmakuSwitch(
+                                  onOpenSettings: () {
+                                    setState(() {
+                                      _danmakuPanelOpen = true;
+                                    });
+                                  },
                                   isOn: _danmakuOn,
                                   lanes: _danmakuLanes,
                                   colorMode: _danmakuColorMode,
@@ -1267,6 +1277,7 @@ class _WatchScreenState extends State<WatchScreen>
                                   onToggle: (v) {
                                     setState(() => _danmakuOn = v);
                                     router.setDanmakuOn(v);
+                                    if (v) _ensureDanmaku(post);
                                   },
                                   onLanesChanged: (v) {
                                     setState(() => _danmakuLanes = v);
@@ -1451,6 +1462,83 @@ class _WatchScreenState extends State<WatchScreen>
                       router.showNotice('已切换清晰度：${q.title}');
                     },
                     onDismiss: () => setState(() => _qualityOpen = false),
+                  ),
+                ),
+
+              // 8.5) 独立弹幕设置弹窗层：必须关闭才能操作底下视频与控件
+              if (_danmakuPanelOpen)
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _danmakuPanelOpen = false),
+                    onVerticalDragStart: (_) {},
+                    onVerticalDragUpdate: (_) {},
+                    onHorizontalDragStart: (_) {},
+                    onHorizontalDragUpdate: (_) {},
+                    child: ColoredBox(
+                      color: const Color(0x52000000),
+                      child: SafeArea(
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              16,
+                              16,
+                              bottomPad + 86,
+                            ),
+                            child: GestureDetector(
+                              onTap: () {},
+                              child: DanmakuSettingsPanel(
+                                isOn: _danmakuOn,
+                                lanes: _danmakuLanes,
+                                colorMode: _danmakuColorMode,
+                                fontSize: _danmakuFontSize,
+                                opacity: _danmakuOpacity,
+                                vertical: _danmakuVertical,
+                                solidColor: _danmakuSolidColor,
+                                onClose: () => setState(
+                                  () => _danmakuPanelOpen = false,
+                                ),
+                                onToggle: (v) {
+                                  setState(() => _danmakuOn = v);
+                                  router.setDanmakuOn(v);
+                                  if (v) _ensureDanmaku(post);
+                                },
+                                onLanesChanged: (v) {
+                                  setState(() => _danmakuLanes = v);
+                                  router.setDanmakuLanes(v);
+                                },
+                                onFontSizeChanged: (v) {
+                                  setState(() => _danmakuFontSize = v);
+                                  router.setDanmakuFontSize(v);
+                                },
+                                onOpacityChanged: (v) {
+                                  setState(() => _danmakuOpacity = v);
+                                  router.setDanmakuOpacity(v);
+                                },
+                                onVerticalChanged: (v) {
+                                  setState(() => _danmakuVertical = v);
+                                  router.setDanmakuVertical(v);
+                                },
+                                onSolidColorChanged: (v) {
+                                  setState(() {
+                                    _danmakuSolidColor = v;
+                                    _danmakuColorMode =
+                                        DanmakuColorMode.solid;
+                                  });
+                                  router.setDanmakuSolidColor(v);
+                                },
+                                onColorModeChanged: (v) {
+                                  setState(() => _danmakuColorMode = v);
+                                  router.setDanmakuColorMode(v.name);
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
 
@@ -1951,6 +2039,7 @@ class _VideoCanvas extends StatelessWidget {
     this.seekVersion = 0,
     this.seekTarget,
     this.videoUrlOverride,
+    this.dynamicGlass = false,
     this.preload = false,
     this.zoom,
     this.onProgress,
@@ -1971,6 +2060,7 @@ class _VideoCanvas extends StatelessWidget {
   final int seekVersion;
   final double? seekTarget;
   final String? videoUrlOverride;
+  final bool dynamicGlass;
   final bool preload;
   final ValueListenable<({double scale, Offset offset})>? zoom;
   final void Function(double progress, int durationSeconds)? onProgress;
@@ -2028,6 +2118,7 @@ class _VideoCanvas extends StatelessWidget {
             seekVersion: seekVersion,
             seekTarget: seekTarget,
             videoUrlOverride: videoUrlOverride,
+            dynamicGlass: dynamicGlass,
             preload: preload,
             onProgress: onProgress,
             onEnded: onEnded,

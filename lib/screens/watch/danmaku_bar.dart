@@ -252,6 +252,7 @@ class DanmakuSwitch extends StatefulWidget {
     this.solidColor = 0xFFFFFF,
     this.onSolidColorChanged,
     this.onWrite,
+    this.onOpenSettings,
   });
 
   final bool isOn;
@@ -272,6 +273,10 @@ class DanmakuSwitch extends StatefulWidget {
   /// 打开写弹幕输入条（对应 iOS DanmakuSwitch(write:)）
   final VoidCallback? onWrite;
 
+  /// 外部独立模态层开关回调：传入后点击「弹」交给上层独立弹窗层打开，
+  /// 必须关闭弹幕弹窗才能操作底下视频与控件。
+  final VoidCallback? onOpenSettings;
+
   @override
   State<DanmakuSwitch> createState() => _DanmakuSwitchState();
 }
@@ -285,119 +290,33 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 设置面板常驻挂载：点「弹」展开/收起都走玻璃弹簧进出场（与列表页右上角
-        // 按钮同款 BarItemPresence 曲线），不再一帧出现/消失。
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: AweGlassReveal(
-            visible: _open,
-            scaleFrom: 0.86,
-            alignment: Alignment.bottomLeft,
-            duration: const Duration(milliseconds: 360),
-            bounce: 0.22,
-            child: LiquidGlass(
-              style: AweGlassStyle.regular(ColorScheme.of(context)),
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                width: 264,
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        const Text(
-                          '弹幕',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const Spacer(),
-                        Switch(
-                          value: widget.isOn,
-                          onChanged: (v) {
-                            HapticFeedback.selectionClick();
-                            widget.onToggle(v);
-                          },
-                        ),
-                      ],
-                    ),
-                    if (widget.isOn) ...[
-                      const SizedBox(height: 10),
-                      _row(
-                        '行数',
-                        DanmakuLaneStepper(
-                          value: widget.lanes,
-                          onChanged: (v) => widget.onLanesChanged?.call(v),
-                        ),
-                      ),
-                      _sliderRow(
-                        '字号',
-                        value: widget.fontSize.clamp(14.0, 20.0),
-                        min: 14,
-                        max: 20,
-                        divisions: 6,
-                        onChanged: (v) => widget.onFontSizeChanged?.call(v),
-                        valueLabel: '${widget.fontSize.round()}',
-                      ),
-                      _sliderRow(
-                        '不透明度',
-                        value: widget.opacity.clamp(0.3, 1.0),
-                        min: 0.3,
-                        max: 1,
-                        divisions: 14,
-                        onChanged: (v) => widget.onOpacityChanged?.call(v),
-                        valueLabel: '${(widget.opacity * 100).round()}%',
-                      ),
-                      _sliderRow(
-                        '位置',
-                        value: widget.vertical.clamp(-1.0, 1.0),
-                        min: -1,
-                        max: 1,
-                        divisions: 20,
-                        onChanged: (v) => widget.onVerticalChanged?.call(v),
-                        valueLabel: widget.vertical <= -0.05
-                            ? '偏上'
-                            : widget.vertical >= 0.05
-                            ? '偏下'
-                            : '居中',
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              '颜色',
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.72),
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: DanmakuColorPicker(
-                              colorMode: widget.colorMode,
-                              solidColor: widget.solidColor,
-                              onModeChanged: (v) =>
-                                  widget.onColorModeChanged?.call(v),
-                              onColorChanged: (v) =>
-                                  widget.onSolidColorChanged?.call(v),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
+        if (widget.onOpenSettings == null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: AweGlassReveal(
+              visible: _open,
+              scaleFrom: 0.86,
+              alignment: Alignment.bottomLeft,
+              duration: const Duration(milliseconds: 360),
+              bounce: 0.22,
+              child: DanmakuSettingsPanel(
+                isOn: widget.isOn,
+                lanes: widget.lanes,
+                colorMode: widget.colorMode,
+                fontSize: widget.fontSize,
+                opacity: widget.opacity,
+                vertical: widget.vertical,
+                solidColor: widget.solidColor,
+                onToggle: widget.onToggle,
+                onLanesChanged: widget.onLanesChanged,
+                onColorModeChanged: widget.onColorModeChanged,
+                onFontSizeChanged: widget.onFontSizeChanged,
+                onOpacityChanged: widget.onOpacityChanged,
+                onVerticalChanged: widget.onVerticalChanged,
+                onSolidColorChanged: widget.onSolidColorChanged,
               ),
             ),
           ),
-        ),
         // 「弹」字小开关 + 「发」写弹幕（DanmakuBar.swift）
         Row(
           mainAxisSize: MainAxisSize.min,
@@ -405,7 +324,12 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
             PressRegion(
               onTap: () {
                 HapticFeedback.lightImpact();
-                setState(() => _open = !_open);
+                final ext = widget.onOpenSettings;
+                if (ext != null) {
+                  ext();
+                } else {
+                  setState(() => _open = !_open);
+                }
               },
               shape: AppShape.circle,
               overlay: PressRegion.pressOverlay,
@@ -543,7 +467,239 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
           ),
           const SizedBox(width: 6),
           Expanded(
-            child: Slider(
+            child: AweGlassSlider(
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+            ),
+          ),
+          SizedBox(
+            width: 40,
+            child: Text(
+              valueLabel,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 独立弹幕设置面板：可挂载在全屏模态层中（阻断底层视频与控件点击）。
+class DanmakuSettingsPanel extends StatelessWidget {
+  const DanmakuSettingsPanel({
+    super.key,
+    required this.isOn,
+    required this.onToggle,
+    this.lanes = 4,
+    this.onLanesChanged,
+    this.colorMode = DanmakuColorMode.solid,
+    this.onColorModeChanged,
+    this.fontSize = 17,
+    this.onFontSizeChanged,
+    this.opacity = 0.95,
+    this.onOpacityChanged,
+    this.vertical = 0,
+    this.onVerticalChanged,
+    this.solidColor = 0xFFFFFF,
+    this.onSolidColorChanged,
+    this.onClose,
+  });
+
+  final bool isOn;
+  final ValueChanged<bool> onToggle;
+  final int lanes;
+  final ValueChanged<int>? onLanesChanged;
+  final DanmakuColorMode colorMode;
+  final ValueChanged<DanmakuColorMode>? onColorModeChanged;
+  final double fontSize;
+  final ValueChanged<double>? onFontSizeChanged;
+  final double opacity;
+  final ValueChanged<double>? onOpacityChanged;
+  final double vertical;
+  final ValueChanged<double>? onVerticalChanged;
+  final int solidColor;
+  final ValueChanged<int>? onSolidColorChanged;
+  final VoidCallback? onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return LiquidGlass(
+      style: AweGlassStyle.regular(ColorScheme.of(context)),
+      borderRadius: BorderRadius.circular(22),
+      child: Container(
+        width: 288,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '弹幕设置',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                Switch(
+                  value: isOn,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    onToggle(v);
+                  },
+                ),
+                if (onClose != null) ...[
+                  const SizedBox(width: 10),
+                  PressRegion(
+                    onTap: onClose!,
+                    shape: AppShape.circle,
+                    overlay: PressRegion.pressOverlay,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Text(
+                        '×',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          height: 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (isOn) ...[
+              const SizedBox(height: 12),
+              _row(
+                '行数',
+                DanmakuLaneStepper(
+                  value: lanes,
+                  onChanged: (v) => onLanesChanged?.call(v),
+                ),
+              ),
+              _sliderRow(
+                '字号',
+                value: fontSize.clamp(14.0, 20.0),
+                min: 14,
+                max: 20,
+                divisions: 6,
+                onChanged: (v) => onFontSizeChanged?.call(v),
+                valueLabel: '${fontSize.round()}',
+              ),
+              _sliderRow(
+                '不透明度',
+                value: opacity.clamp(0.3, 1.0),
+                min: 0.3,
+                max: 1,
+                divisions: 14,
+                onChanged: (v) => onOpacityChanged?.call(v),
+                valueLabel: '${(opacity * 100).round()}%',
+              ),
+              _sliderRow(
+                '位置',
+                value: vertical.clamp(-1.0, 1.0),
+                min: -1,
+                max: 1,
+                divisions: 20,
+                onChanged: (v) => onVerticalChanged?.call(v),
+                valueLabel: vertical <= -0.05
+                    ? '偏上'
+                    : vertical >= 0.05
+                    ? '偏下'
+                    : '居中',
+              ),
+              const SizedBox(height: 6),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '颜色',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.72),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: DanmakuColorPicker(
+                      colorMode: colorMode,
+                      solidColor: solidColor,
+                      onModeChanged: (v) => onColorModeChanged?.call(v),
+                      onColorChanged: (v) => onSolidColorChanged?.call(v),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(String label, Widget trailing) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.72),
+              fontSize: 13,
+            ),
+          ),
+          const Spacer(),
+          trailing,
+        ],
+      ),
+    );
+  }
+
+  Widget _sliderRow(
+    String label, {
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+    required String valueLabel,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.72),
+              fontSize: 13,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: AweGlassSlider(
               value: value,
               min: min,
               max: max,

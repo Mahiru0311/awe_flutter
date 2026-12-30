@@ -527,10 +527,13 @@ class _PostPanelContentState extends State<PostPanelContent> {
       if (!mounted || widget.post.id != post.id) return;
       final existing = _comments.map((c) => c.id).toSet();
       final fresh = page.items.where((c) => existing.add(c.id)).toList();
+      final nextCursor = (page.cursor > _cursor)
+          ? page.cursor
+          : (page.items.isNotEmpty ? _cursor + page.items.length : page.cursor);
       setState(() {
         _comments = [..._comments, ...fresh];
-        _cursor = page.cursor;
-        _hasMore = page.hasMore;
+        _cursor = nextCursor;
+        _hasMore = page.hasMore && (fresh.isNotEmpty || nextCursor > _cursor || page.items.isNotEmpty);
         if (page.total > 0) _total = page.total;
         _loadingMore = false;
       });
@@ -838,10 +841,17 @@ class _PostPanelContentState extends State<PostPanelContent> {
     final collected = router.isCollected(post);
     final totalLabel = _total > 0 ? '$_total' : post.commentsLabel;
 
-    return ListView(
-      controller: _scroll,
-      padding: const EdgeInsets.fromLTRB(16, 28, 16, 84),
-      children: [
+    return NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        if (n.metrics.extentAfter < 320 && _hasMore && !_loadingMore && !_loadingComments) {
+          _loadMore();
+        }
+        return false;
+      },
+      child: ListView(
+        controller: _scroll,
+        padding: const EdgeInsets.fromLTRB(16, 28, 16, 84),
+        children: [
         // 作者头部行
         Row(
           children: [
@@ -1097,6 +1107,7 @@ class _PostPanelContentState extends State<PostPanelContent> {
             ),
         ],
       ],
+      ),
     );
   }
 }

@@ -947,8 +947,38 @@ class _LiveVideoState extends State<_LiveVideo> {
     } catch (_) {}
   }
 
+  List<String>? _resolvedUrls;
+  bool _didResolve = false;
+
+  List<String> get _effectiveUrls {
+    final r = _resolvedUrls;
+    if (r != null && r.isNotEmpty) return r;
+    return widget.room.streamUrls;
+  }
+
+  Future<bool> _refreshRoomUrls() async {
+    if (_didResolve || widget.room.webRid.isEmpty || !mounted) return false;
+    _didResolve = true;
+    try {
+      final fresh = await RouterScope.of(context, listen: false)
+          .bridge
+          .resolveLiveRoom(widget.room.webRid);
+      final urls = fresh?.streamUrls ?? const <String>[];
+      if (urls.isNotEmpty && mounted) {
+        _resolvedUrls = urls;
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   Future<void> _start() async {
-    final urls = widget.room.streamUrls;
+    var urls = _effectiveUrls;
+    if (urls.isEmpty) {
+      if (await _refreshRoomUrls()) {
+        urls = _effectiveUrls;
+      }
+    }
     if (urls.isEmpty) {
       if (mounted) {
         setState(() {
@@ -973,9 +1003,16 @@ class _LiveVideoState extends State<_LiveVideo> {
 
   Future<void> _tryPlayInner(int idx) async {
     final epoch = ++_epoch;
-    final urls = widget.room.streamUrls;
+    final urls = _effectiveUrls;
     if (!widget.active || !mounted) return;
     if (idx >= urls.length) {
+      if (!_didResolve && widget.room.webRid.isNotEmpty) {
+        final refreshed = await _refreshRoomUrls();
+        if (refreshed && mounted && epoch == _epoch) {
+          await _tryPlayInner(0);
+          return;
+        }
+      }
       if (mounted) {
         setState(() {
           _initializing = false;
@@ -996,7 +1033,7 @@ class _LiveVideoState extends State<_LiveVideo> {
     });
     final ctrl = VideoPlayerController.networkUrl(
       Uri.parse(urls[idx]),
-      httpHeaders: AppFeed.mediaHeaders,
+      httpHeaders: AppFeed.liveMediaHeaders,
     );
     _ctrl = ctrl;
     try {
@@ -1044,8 +1081,10 @@ class _LiveVideoState extends State<_LiveVideo> {
   }
 
   Future<void> _retry() async {
+    _didResolve = false;
+    _resolvedUrls = null;
     _urlIndex = 0;
-    await _tryPlay(0);
+    await _start();
   }
 
   @override

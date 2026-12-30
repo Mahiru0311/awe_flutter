@@ -148,6 +148,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'appearance': router.appearance.name,
       'glassQuality': router.glassQuality?.name ?? 'off',
       'glassTransparency': router.glassTransparency,
+      'glassDynamic': router.glassDynamic,
       'floatingDock': router.useFloatingDock,
       'autoPlayNext': router.autoPlayNext,
       'clarityPref': router.clarityPref,
@@ -352,6 +353,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           },
                         ),
                         const SizedBox(height: 16),
+                        Text(
+                          '渲染模式',
+                          style: TextStyle(
+                            color: scheme.onSurface,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '默认静态：液态玻璃不随视频动态重绘，更省电流畅；动态：随视频实时折射',
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SegmentedControl<bool>(
+                          segments: const [(false, '静态'), (true, '动态')],
+                          value: router.glassDynamic,
+                          onChanged: router.setGlassDynamic,
+                        ),
+                        const SizedBox(height: 16),
                         Row(
                           children: [
                             Expanded(
@@ -376,14 +400,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '向左更厚实，向右更通透；拖动实时作用于全部液态玻璃',
+                          '最右为最通透基准，向左加大模糊与雾面厚度；实时作用于全部液态玻璃',
                           style: TextStyle(
                             color: scheme.onSurfaceVariant,
                             fontSize: 12,
                           ),
                         ),
                         const SizedBox(height: 6),
-                        Slider(
+                        AweGlassSlider(
                           value: router.glassTransparency,
                           onChanged: router.setGlassTransparency,
                         ),
@@ -829,7 +853,7 @@ class _LabeledSlider extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: Slider(
+          child: AweGlassSlider(
             value: value.clamp(min, max).toDouble(),
             min: min,
             max: max,

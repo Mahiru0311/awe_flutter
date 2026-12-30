@@ -28,6 +28,7 @@ class AweVideoView extends StatefulWidget {
     this.seekVersion = 0,
     this.seekTarget,
     this.videoUrlOverride,
+    this.dynamicGlass = false,
     this.onProgress,
     this.onEnded,
   });
@@ -45,6 +46,9 @@ class AweVideoView extends StatefulWidget {
 
   /// 清晰度切换后的播放地址（为空时使用 post.videoUrl）
   final String? videoUrlOverride;
+
+  /// 液态玻璃视频动态渲染：false = 静态（不随视频持续抓帧），true = 动态 33ms 实时折射。
+  final bool dynamicGlass;
   final void Function(double progress, int durationSeconds)? onProgress;
   final VoidCallback? onEnded;
 
@@ -129,9 +133,11 @@ class _AweVideoViewState extends State<AweVideoView>
       final durMs = ctrl.value.duration.inMilliseconds;
       setState(() => _initialized = true);
       _updatePlateTimer();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && epoch == _controllerEpoch) _grabPlate();
-      });
+      if (widget.dynamicGlass) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && epoch == _controllerEpoch) _grabPlate();
+        });
+      }
       if (widget.isActive) {
         if (durMs > 0) {
           widget.onProgress?.call(0.0, (durMs / 1000).round().clamp(1, 36000));
@@ -332,12 +338,22 @@ class _AweVideoViewState extends State<AweVideoView>
         ctrl.pause();
       }
     }
+    if (oldWidget.dynamicGlass != widget.dynamicGlass) {
+      if (widget.dynamicGlass) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _grabPlate();
+        });
+      } else {
+        _clearPlate();
+      }
+    }
     _updatePlateTimer();
   }
 
   void _updatePlateTimer() {
     final active =
         mounted &&
+        widget.dynamicGlass &&
         widget.isActive &&
         widget.playing &&
         _initialized &&

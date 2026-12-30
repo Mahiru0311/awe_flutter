@@ -160,6 +160,10 @@ class AppRouter extends ChangeNotifier {
 
   /// 液态玻璃通透度 0.0(最厚) ~ 1.0(最透)，默认 0.5（对应 AweGlassStyle 原始参数）
   double glassTransparency = 0.5;
+
+  /// 液态玻璃视频动态渲染开关：false = 静态（默认，不随视频动态重绘），
+  /// true = 动态（每 33ms 抓取视频小图驱动玻璃实时折射）。
+  bool glassDynamic = false;
   bool useFloatingDock = false;
   bool showResumePill = true;
   bool autoPlayNext = false;
@@ -317,6 +321,7 @@ class AppRouter extends ChangeNotifier {
               1.0,
             );
         AweGlassTuning.setTransparency(glassTransparency);
+        glassDynamic = raw['glassDynamic'] == true;
         nearbyCityCode = (raw['nearbyCityCode'] ?? '110000').toString();
         nearbyCityName = (raw['nearbyCityName'] ?? '北京').toString();
         if (raw['searchHistory'] is List) {
@@ -397,6 +402,7 @@ class AppRouter extends ChangeNotifier {
         'danmakuColorMode': danmakuColorMode,
         'hideBadges': hideBadges,
         'glassTransparency': glassTransparency,
+        'glassDynamic': glassDynamic,
         'streamOrder': streamOrder.map((e) => e.name).toList(),
         'hiddenStreams': hiddenStreams.map((e) => e.name).toList(),
         'nearbyCityCode': nearbyCityCode,
@@ -1057,6 +1063,13 @@ class AppRouter extends ChangeNotifier {
     if (glassTransparency == next) return;
     glassTransparency = next;
     AweGlassTuning.setTransparency(next);
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void setGlassDynamic(bool value) {
+    if (glassDynamic == value) return;
+    glassDynamic = value;
     notifyListeners();
     _scheduleSave();
   }

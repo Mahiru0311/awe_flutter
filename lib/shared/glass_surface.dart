@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
@@ -182,14 +183,17 @@ abstract final class AweGlassTuning {
   }
 
   static void _apply() {
+    // 以当前最通透效果作为 100%（最右端）基准，向左拖动逐步加重不透明度、
+    // 对比度与雾面模糊（haze / hazeBlur / blur），在亮白视频上也能保持清晰可读。
     final t = transparency.value.clamp(0.0, 1.0);
-    double mix(double solid, double mid, double clear) => t >= 0.5
-        ? mid + (clear - mid) * ((t - 0.5) / 0.5)
-        : solid + (mid - solid) * (t / 0.5);
+    final solid = 1.0 - t;
     LiquidGlassTuning.instance.configure(
-      tint: mix(1.85, 1.0, 0.08),
-      haze: mix(1.8, 1.0, 0.08),
-      contrast: mix(1.7, 1.0, 0.2),
+      tint: 1.0 + solid * 1.15,
+      haze: 1.0 + solid * 1.10,
+      contrast: 1.0 + solid * 0.90,
+      hazeFloor: solid * 0.85,
+      hazeBlur: solid * 18.0,
+      blur: 1.0 + solid * 1.35,
     );
   }
 }
@@ -206,17 +210,19 @@ abstract final class AweGlassStyle {
   static LiquidGlassStyle regular(ColorScheme scheme) {
     final base = LiquidGlassStyle.regular(scheme);
     final dark = scheme.brightness == Brightness.dark;
+    // 加入中性微灰衬底与清晰边缘高光，避免在纯白视频画面上白底白字完全隐形。
     final tint = dark
-        ? Color.lerp(base.tint, const Color(0xFFFFFFFF), 0.82)!
-            .withValues(alpha: 0.205)
-        : const Color(0xFFFFFFFF).withValues(alpha: 0.225);
+        ? Color.lerp(base.tint, const Color(0xFF141820), 0.65)!
+            .withValues(alpha: 0.26)
+        : const Color(0xFFE9EDF3).withValues(alpha: 0.30);
     return base.copyWith(
       tint: tint,
-      contrast: base.contrast * 0.20,
-      saturation: dark ? 2.48 : 2.00,
-      brightness: dark ? 1.14 : 1.08,
-      rim: 0.37,
-      rimAdded: 0.46,
+      contrast: base.contrast * 0.28,
+      saturation: dark ? 2.20 : 1.90,
+      brightness: dark ? 1.06 : 1.02,
+      rim: 0.42,
+      rimAdded: 0.52,
+      hairline: 0.28,
     );
   }
 
@@ -515,6 +521,181 @@ class _AweElasticControlState extends State<AweElasticControl> {
         },
         child: Builder(
           builder: (context) => widget.builder(context, _pressed, null),
+        ),
+      ),
+    );
+  }
+}
+
+/// 液态玻璃拖动条：轨道与按压抬起的透镜滑块均使用 prism_ui LiquidGlass，
+/// 替代纯平面 Slider，保持全应用视觉材质统一。
+class AweGlassSlider extends StatefulWidget {
+  const AweGlassSlider({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.onChangeEnd,
+    this.min = 0.0,
+    this.max = 1.0,
+    this.divisions,
+    this.height = 34.0,
+  });
+
+  final double value;
+  final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeEnd;
+  final double min;
+  final double max;
+  final int? divisions;
+  final double height;
+
+  @override
+  State<AweGlassSlider> createState() => _AweGlassSliderState();
+}
+
+class _AweGlassSliderState extends State<AweGlassSlider> {
+  bool _dragging = false;
+  double? _dragValue;
+  int? _lastDivision;
+
+  bool get _enabled => widget.onChanged != null;
+  double get _range => widget.max - widget.min;
+
+  double get _normalized {
+    if (_range <= 0) return 0;
+    return (((_dragValue ?? widget.value) - widget.min) / _range).clamp(0.0, 1.0);
+  }
+
+  double _snap(double rawFraction) {
+    final clamped = rawFraction.clamp(0.0, 1.0);
+    final div = widget.divisions;
+    final frac = div == null ? clamped : (clamped * div).round() / div;
+    if (div != null) {
+      final idx = (clamped * div).round();
+      if (_lastDivision != null && _lastDivision != idx) {
+        HapticFeedback.selectionClick();
+      }
+      _lastDivision = idx;
+    }
+    return widget.min + frac * _range;
+  }
+
+  void _updateAt(Offset local, double width, double thumbW) {
+    final usable = (width - thumbW).clamp(1.0, double.infinity);
+    final frac = (local.dx - thumbW * 0.5) / usable;
+    final next = _snap(frac);
+    setState(() => _dragValue = next);
+    widget.onChanged?.call(next);
+  }
+
+  void _endDrag() {
+    final finalVal = _dragValue;
+    setState(() {
+      _dragging = false;
+      _dragValue = null;
+      _lastDivision = null;
+    });
+    if (finalVal != null) widget.onChangeEnd?.call(finalVal);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = ColorScheme.of(context);
+    final dark = scheme.brightness == Brightness.dark;
+    final norm = _normalized;
+    final accent = scheme.primary;
+    return Opacity(
+      opacity: _enabled ? 1.0 : 0.45,
+      child: SizedBox(
+        height: widget.height,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth.isFinite ? constraints.maxWidth : 120.0;
+            const double trackH = 12.0;
+            final double thumbW = _dragging ? 34.0 : 28.0;
+            final double thumbH = _dragging ? 24.0 : 20.0;
+            final double baseThumbW = 28.0;
+            final usable = (width - baseThumbW).clamp(1.0, double.infinity);
+            final centerX = baseThumbW * 0.5 + norm * usable;
+            final activeW = centerX.clamp(trackH, width);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: _enabled
+                  ? (d) {
+                      setState(() => _dragging = true);
+                      _updateAt(d.localPosition, width, baseThumbW);
+                    }
+                  : null,
+              onHorizontalDragUpdate: _enabled
+                  ? (d) => _updateAt(d.localPosition, width, baseThumbW)
+                  : null,
+              onHorizontalDragEnd: _enabled ? (_) => _endDrag() : null,
+              onHorizontalDragCancel: _enabled ? _endDrag : null,
+              onTapDown: _enabled
+                  ? (d) {
+                      setState(() => _dragging = true);
+                      _updateAt(d.localPosition, width, baseThumbW);
+                    }
+                  : null,
+              onTapUp: _enabled ? (_) => _endDrag() : null,
+              onTapCancel: _enabled ? _endDrag : null,
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                clipBehavior: Clip.none,
+                children: [
+                  // 液态玻璃轨道
+                  LiquidGlass(
+                    style: AweGlassStyle.regular(scheme),
+                    borderRadius: BorderRadius.circular(trackH),
+                    child: SizedBox(
+                      width: width,
+                      height: trackH,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          width: activeW,
+                          height: trackH,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(trackH),
+                            color: accent.withValues(alpha: dark ? 0.62 : 0.72),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  // 按压抬起的液态玻璃滑块胶囊
+                  Positioned(
+                    left: (centerX - thumbW * 0.5).clamp(-3.0, width - thumbW + 3.0),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 120),
+                      width: thumbW,
+                      height: thumbH,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(thumbH),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF000000).withValues(alpha: _dragging ? 0.28 : 0.18),
+                            blurRadius: _dragging ? 10 : 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: LiquidGlass(
+                        style: AweGlassStyle.regular(scheme).copyWith(
+                          tint: (dark ? const Color(0xFFFFFFFF) : const Color(0xFFFFFFFF))
+                              .withValues(alpha: _dragging ? 0.36 : 0.58),
+                          rim: 0.55,
+                          rimAdded: 0.62,
+                        ),
+                        borderRadius: BorderRadius.circular(thumbH),
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );

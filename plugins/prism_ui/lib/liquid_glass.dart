@@ -68,6 +68,9 @@ class LiquidGlassTuning {
   double _tint = 1;
   double _haze = 1;
   double _contrast = 1;
+  double _hazeFloor = 0;
+  double _hazeBlur = 0;
+  double _blur = 1;
   int _revision = 0;
 
   /// Read by hosts so a change repaints the panes below them.
@@ -76,30 +79,64 @@ class LiquidGlassTuning {
   double get tint => _tint;
   double get haze => _haze;
   double get contrast => _contrast;
+  double get hazeFloor => _hazeFloor;
+  double get hazeBlur => _hazeBlur;
+  double get blur => _blur;
 
-  void configure({double? tint, double? haze, double? contrast}) {
-    final nextTint = (tint ?? _tint).clamp(0.0, 2.0);
-    final nextHaze = (haze ?? _haze).clamp(0.0, 2.0);
-    final nextContrast = (contrast ?? _contrast).clamp(0.0, 2.0);
-    if (nextTint == _tint && nextHaze == _haze && nextContrast == _contrast) {
+  void configure({
+    double? tint,
+    double? haze,
+    double? contrast,
+    double? hazeFloor,
+    double? hazeBlur,
+    double? blur,
+  }) {
+    final nextTint = (tint ?? _tint).clamp(0.0, 2.5);
+    final nextHaze = (haze ?? _haze).clamp(0.0, 2.5);
+    final nextContrast = (contrast ?? _contrast).clamp(0.0, 2.5);
+    final nextHazeFloor = (hazeFloor ?? _hazeFloor).clamp(0.0, 1.0);
+    final nextHazeBlur = (hazeBlur ?? _hazeBlur).clamp(0.0, 32.0);
+    final nextBlur = (blur ?? _blur).clamp(0.5, 4.0);
+    if (nextTint == _tint &&
+        nextHaze == _haze &&
+        nextContrast == _contrast &&
+        nextHazeFloor == _hazeFloor &&
+        nextHazeBlur == _hazeBlur &&
+        nextBlur == _blur) {
       return;
     }
     _tint = nextTint;
     _haze = nextHaze;
     _contrast = nextContrast;
+    _hazeFloor = nextHazeFloor;
+    _hazeBlur = nextHazeBlur;
+    _blur = nextBlur;
     _revision++;
   }
 
   LiquidGlassStyle apply(LiquidGlassStyle style) {
-    if (_tint == 1 && _haze == 1 && _contrast == 1) {
+    if (_tint == 1 &&
+        _haze == 1 &&
+        _contrast == 1 &&
+        _hazeFloor == 0 &&
+        _hazeBlur == 0 &&
+        _blur == 1) {
       return style;
     }
+    final nextHaze = math.max(
+      (style.haze * _haze).clamp(0.0, 1.0),
+      _hazeFloor,
+    );
+    final nextHazeBlur = math.max(style.hazeBlur, _hazeBlur);
+    final nextBlur = (style.blur * _blur).clamp(0.0, 30.0);
     return style.copyWith(
       tint: style.tint.withValues(
         alpha: (style.tint.a * _tint).clamp(0.0, 1.0),
       ),
       contrast: style.contrast * _contrast,
-      haze: style.haze * _haze,
+      haze: nextHaze,
+      hazeBlur: nextHazeBlur,
+      blur: nextBlur,
     );
   }
 }

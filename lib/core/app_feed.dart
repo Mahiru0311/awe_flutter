@@ -42,6 +42,12 @@ class AppFeed {
     'Referer': 'https://www.douyin.com/',
   };
 
+  static const Map<String, String> liveMediaHeaders = {
+    'User-Agent': userAgent,
+    'Referer': 'https://live.douyin.com/',
+    'Origin': 'https://live.douyin.com',
+  };
+
   static Future<String>? _deviceFuture;
   static int _fallRound = 0;
 

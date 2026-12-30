@@ -1,7 +1,7 @@
 name: awe_flutter
 description: Awe v1.1.2 1:1 Flutter Android port powered by FlClash prism_ui Liquid Glass.
 publish_to: "none"
-version: 1.1.2+2031
+version: 1.1.2+2032
 
 environment:
   # 严格对齐 prism_ui v0.2.0 的环境要求
