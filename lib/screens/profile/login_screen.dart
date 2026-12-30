@@ -55,10 +55,7 @@ class _LoginScreenState extends State<LoginScreen> {
       )
       ..loadRequest(Uri.parse(_loginUrl));
 
-    _poll = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => _checkSession(),
-    );
+    _poll = Timer.periodic(const Duration(seconds: 1), (_) => _checkSession());
   }
 
   Future<void> _captureBaseline() async {
@@ -103,85 +100,86 @@ class _LoginScreenState extends State<LoginScreen> {
     return Surface(
       color: AweColors.page(context),
       child: Stack(
-          children: [
-            Positioned.fill(
-              top: topPad + 60,
-              child: WebViewWidget(controller: _controller),
-            ),
-            if (_loading)
-              Positioned(
-                top: topPad + 60,
-                left: 0,
-                right: 0,
-                child: Container(
-                  height: 2,
-                  color: AweColors.brand.withValues(alpha: 0.8),
-                ),
-              ),
+        children: [
+          Positioned.fill(
+            top: topPad + 60,
+            child: WebViewWidget(controller: _controller),
+          ),
+          if (_loading)
             Positioned(
-              top: topPad + 8,
-              left: 14,
-              right: 14,
-              child: LiquidGlassGroup(
-                child: Row(
-                  children: [
-                    BarItemPresence(
-                      child: AweGlassPill(
-                        height: 44,
-                        padding: EdgeInsets.zero,
-                        onTap: () => Navigator.of(context).maybePop(),
-                        child: SizedBox(
-                          width: 44,
-                          height: 44,
-                          child: Center(
-                            child: Icon(
-                              AweGlyphs.back,
-                              size: 20,
-                              color: scheme.onSurface,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: BarItemPresence.title(
-                        child: Text(
-                          '登录抖音',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: scheme.onSurface,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    BarItemPresence(
-                      child: AweGlassPill(
-                        height: 44,
-                        padding: EdgeInsets.zero,
-                        onTap: () => _controller.loadRequest(Uri.parse(_loginUrl)),
-                        child: SizedBox(
-                          width: 44,
-                          height: 44,
-                          child: Center(
-                            child: Icon(
-                              AweGlyphs.refresh,
-                              size: 18,
-                              color: scheme.onSurface,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              top: topPad + 60,
+              left: 0,
+              right: 0,
+              child: Container(
+                height: 2,
+                color: AweColors.brand.withValues(alpha: 0.8),
               ),
             ),
-          ],
-        ),
+          Positioned(
+            top: topPad + 8,
+            left: 14,
+            right: 14,
+            child: LiquidGlassGroup(
+              child: Row(
+                children: [
+                  BarItemPresence(
+                    child: AweGlassPill(
+                      height: 44,
+                      padding: EdgeInsets.zero,
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Icon(
+                            AweGlyphs.back,
+                            size: 20,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: BarItemPresence.title(
+                      child: Text(
+                        '登录抖音',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  BarItemPresence(
+                    child: AweGlassPill(
+                      height: 44,
+                      padding: EdgeInsets.zero,
+                      onTap: () =>
+                          _controller.loadRequest(Uri.parse(_loginUrl)),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Icon(
+                            AweGlyphs.refresh,
+                            size: 18,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -42,7 +42,9 @@ abstract final class AweColors {
       Theme.of(context).brightness == Brightness.dark ? pageDark : pageLight;
 
   static Color grouped(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark ? groupedDark : groupedLight;
+      Theme.of(context).brightness == Brightness.dark
+      ? groupedDark
+      : groupedLight;
 
   static Color card(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark ? cardDark : cardLight;

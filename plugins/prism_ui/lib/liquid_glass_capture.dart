@@ -405,7 +405,8 @@ class _LiquidGlassHostLayer extends ContainerLayer {
       final (:content, :panes) = _token();
       if (content != _sceneToken) {
         final now = _clock.elapsedMicroseconds;
-        final urgent = _sceneToken == -1 ||
+        final urgent =
+            _sceneToken == -1 ||
             panes != _paneToken ||
             now - _lastCaptureUs >= _contentGapUs;
         if (urgent) {
@@ -474,7 +475,11 @@ class _LiquidGlassHostLayer extends ContainerLayer {
         case OffsetLayer offset:
           hash = Object.hash(hash, offset.offset);
         case LeaderLayer leader:
-          hash = Object.hash(hash, leader.offset, identityHashCode(leader.link));
+          hash = Object.hash(
+            hash,
+            leader.offset,
+            identityHashCode(leader.link),
+          );
         case FollowerLayer follower:
           hash = Object.hash(
             hash,
@@ -492,22 +497,13 @@ class _LiquidGlassHostLayer extends ContainerLayer {
         case BackdropFilterLayer filter:
           hash = Object.hash(hash, filter.filter);
         case ShaderMaskLayer mask:
-          hash = Object.hash(
-            hash,
-            mask.shader,
-            mask.maskRect,
-            mask.blendMode,
-          );
+          hash = Object.hash(hash, mask.shader, mask.maskRect, mask.blendMode);
         case ClipRectLayer clip:
           hash = Object.hash(hash, clip.clipRect, clip.clipBehavior);
         case ClipRRectLayer clip:
           hash = Object.hash(hash, clip.clipRRect, clip.clipBehavior);
         case ClipRSuperellipseLayer clip:
-          hash = Object.hash(
-            hash,
-            clip.clipRSuperellipse,
-            clip.clipBehavior,
-          );
+          hash = Object.hash(hash, clip.clipRSuperellipse, clip.clipBehavior);
         case ClipPathLayer clip:
           hash = Object.hash(hash, clip.clipPath, clip.clipBehavior);
         case TextureLayer texture:
@@ -517,10 +513,19 @@ class _LiquidGlassHostLayer extends ContainerLayer {
         default:
           break;
       }
+      // 玻璃内部绘制的内容（进度条填充、按钮文字/图标等）永远不会进入任何
+      // 背板捕获：_Replay 遇到 pane 只画它自己的 _captured，不会往下走。
+      // 因此这里跳过 pane 的子树，避免条内动画（进度条每帧、倍速文字）白白
+      // 触发整面背板重捕获。
+      if (layer is _LiquidGlassLayer) {
+        return;
+      }
       if (layer is ContainerLayer) {
-        for (Layer? child = layer.firstChild;
-            child != null;
-            child = child.nextSibling) {
+        for (
+          Layer? child = layer.firstChild;
+          child != null;
+          child = child.nextSibling
+        ) {
           walk(child);
         }
       }

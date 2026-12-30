@@ -44,6 +44,7 @@ class CornerButtons extends StatefulWidget {
   final int badge;
   final bool visible;
   final ValueChanged<bool>? onOpenChanged;
+
   /// 父级点外部区域收起工具条：递增该值即可
   final int closeSignal;
 
@@ -62,6 +63,7 @@ class _CornerButtonsState extends State<CornerButtons> {
   int? _targetIndex;
   Timer? _holdTimer;
   Offset? _downPos;
+  bool _pressed = false;
 
   @override
   void dispose() {
@@ -194,10 +196,41 @@ class _CornerButtonsState extends State<CornerButtons> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          // 向上展开的玻璃工具条（ToolStrip.swift）
-          if (showStrip)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+          // 向上展开的玻璃工具条（ToolStrip.swift）：开合都走 spring(0.34, 0.86)，
+          // 从底部锚点长高 + 轻微放大 + 上移，收起时原路缩回，不再瞬间消失。
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: showStrip ? 1.0 : 0.0),
+              duration: const Duration(milliseconds: 340),
+              curve: AweMotion.springCurve(
+                SpringDescription.withDurationAndBounce(
+                  duration: const Duration(milliseconds: 340),
+                  bounce: 0.14,
+                ),
+                seconds: 0.34,
+              ),
+              builder: (context, t, child) {
+                final v = t.clamp(0.0, 1.15);
+                if (v <= 0.002) return const SizedBox.shrink();
+                return IgnorePointer(
+                  ignoring: !showStrip,
+                  child: ClipRect(
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      heightFactor: v.clamp(0.02, 1.0),
+                      child: Transform.translate(
+                        offset: Offset(0, (v - 1) * -14),
+                        child: Transform.scale(
+                          scale: 0.86 + 0.14 * v,
+                          alignment: Alignment.bottomCenter,
+                          child: child,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -225,154 +258,164 @@ class _CornerButtonsState extends State<CornerButtons> {
                         ),
                       ),
                     ),
-                  TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0.0, end: 1.0),
-                    duration: const Duration(milliseconds: 300),
-                    curve: AweMotion.springCurve(AweMotion.droplet),
-                    builder: (context, t, child) => ClipRect(
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        heightFactor: t.clamp(0.02, 1.0),
-                        child: Transform.scale(
-                          scale: 0.86 + 0.14 * t,
-                          alignment: Alignment.bottomCenter,
-                          child: child,
-                        ),
-                      ),
-                    ),
-                    child: AweGlassSurface(
-                      borderRadius: BorderRadius.circular(24),
-                      child: SizedBox(
-                        width: CornerButtons._stripWidth,
-                        height: stripHeight,
-                        child: Stack(
-                          children: [
-                            // 跟随手指的白色圆点高亮
-                            if (_targetIndex != null)
-                              AnimatedPositioned(
-                                duration: const Duration(milliseconds: 180),
-                                curve: Curves.easeOutCubic,
-                                top: _targetIndex! * CornerButtons._cellHeight +
-                                    (CornerButtons._cellHeight - 38) / 2 +
-                                    1,
-                                left: 5,
-                                child: Container(
-                                  width: 38,
-                                  height: 38,
-                                  decoration: const BoxDecoration(
-                                    color: Colors.white,
-                                    shape: BoxShape.circle,
-                                  ),
+                  AweGlassSurface(
+                    borderRadius: BorderRadius.circular(24),
+                    child: SizedBox(
+                      width: CornerButtons._stripWidth,
+                      height: stripHeight,
+                      child: Stack(
+                        children: [
+                          // 跟随手指的白色圆点高亮：spring(0.22, 0.8)
+                          if (_targetIndex != null)
+                            AnimatedPositioned(
+                              duration: const Duration(milliseconds: 220),
+                              curve: AweMotion.springCurve(
+                                SpringDescription.withDurationAndBounce(
+                                  duration: const Duration(milliseconds: 220),
+                                  bounce: 0.1,
+                                ),
+                                seconds: 0.22,
+                              ),
+                              top:
+                                  _targetIndex! * CornerButtons._cellHeight +
+                                  (CornerButtons._cellHeight - 38) / 2 +
+                                  1,
+                              left: 5,
+                              child: Container(
+                                width: 38,
+                                height: 38,
+                                decoration: const BoxDecoration(
+                                  color: Colors.white,
+                                  shape: BoxShape.circle,
                                 ),
                               ),
-                            Column(
-                              children: [
-                                for (int i = 0; i < widget.tools.length; i++)
-                                  GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () {
-                                      setState(() => _isOpen = false);
-                                      _notifyOpen(false);
-                                      widget.tools[i].onTap();
-                                    },
-                                    child: SizedBox(
-                                      width: CornerButtons._stripWidth,
-                                      height: CornerButtons._cellHeight,
-                                      child: Center(
-                                        child: Icon(
-                                          widget.tools[i].glyph,
-                                          size: 19,
-                                          color: _targetIndex == i
-                                              ? const Color(0xFF161823)
-                                              : Colors.white,
-                                        ),
+                            ),
+                          Column(
+                            children: [
+                              for (int i = 0; i < widget.tools.length; i++)
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _isOpen = false);
+                                    _notifyOpen(false);
+                                    widget.tools[i].onTap();
+                                  },
+                                  child: SizedBox(
+                                    width: CornerButtons._stripWidth,
+                                    height: CornerButtons._cellHeight,
+                                    child: Center(
+                                      child: Icon(
+                                        widget.tools[i].glyph,
+                                        size: 19,
+                                        color: _targetIndex == i
+                                            ? const Color(0xFF161823)
+                                            : Colors.white,
                                       ),
                                     ),
                                   ),
-                              ],
-                            ),
-                          ],
-                        ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ],
               ),
             ),
+          ),
 
           // 右下角 50×104 竖排双键液态玻璃胶囊（CornerButtons.swift）
-          LiquidGlass(
-            style: AweGlassStyle.regular(scheme),
-            borderRadius: BorderRadius.circular(25),
-            child: SizedBox(
-              width: CornerButtons.width,
-              height: CornerButtons.height,
-              child: Column(
-                children: [
-                  Listener(
-                    behavior: HitTestBehavior.opaque,
-                    onPointerDown: _onToolDown,
-                    onPointerMove: _onToolMove,
-                    onPointerUp: _onToolUp,
-                    onPointerCancel: _onToolCancel,
-                    child: SizedBox(
-                      width: CornerButtons.width,
-                      height: CornerButtons.height / 2,
-                      child: Center(
-                        child: AweSymbolReplace(
-                          glyph: showStrip ? AweGlyphs.close : AweGlyphs.sliders,
-                          size: 18,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onSecondaryTap,
-                    child: SizedBox(
-                      width: CornerButtons.width,
-                      height: CornerButtons.height / 2,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Icon(
-                            widget.secondaryGlyph,
+          AnimatedScale(
+            scale: _pressed || _isHolding ? 0.95 : 1.0,
+            duration: const Duration(milliseconds: 140),
+            curve: AweMotion.springCurve(AweMotion.snappy, seconds: 0.18),
+            child: LiquidGlass(
+              style: AweGlassStyle.regular(scheme),
+              borderRadius: BorderRadius.circular(25),
+              child: SizedBox(
+                width: CornerButtons.width,
+                height: CornerButtons.height,
+                child: Column(
+                  children: [
+                    Listener(
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: _onToolDown,
+                      onPointerMove: _onToolMove,
+                      onPointerUp: _onToolUp,
+                      onPointerCancel: _onToolCancel,
+                      child: SizedBox(
+                        width: CornerButtons.width,
+                        height: CornerButtons.height / 2,
+                        child: Center(
+                          child: AweSymbolReplace(
+                            glyph: showStrip
+                                ? AweGlyphs.close
+                                : AweGlyphs.sliders,
                             size: 18,
                             color: Colors.white,
                           ),
-                          if (widget.badge > 0)
-                            Positioned(
-                              top: 8,
-                              right: 6,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: AweColors.brand,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 1,
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapDown: (_) => setState(() => _pressed = true),
+                      onTapUp: (_) {
+                        if (_pressed) setState(() => _pressed = false);
+                      },
+                      onTapCancel: () {
+                        if (_pressed) setState(() => _pressed = false);
+                      },
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        widget.onSecondaryTap();
+                      },
+                      child: SizedBox(
+                        width: CornerButtons.width,
+                        height: CornerButtons.height / 2,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Icon(
+                              widget.secondaryGlyph,
+                              size: 18,
+                              color: Colors.white,
+                            ),
+                            if (widget.badge > 0)
+                              Positioned(
+                                top: 8,
+                                right: 6,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: AweColors.brand,
+                                    borderRadius: BorderRadius.circular(999),
                                   ),
-                                  child: AweNumericText(
-                                    widget.badge > 99
-                                        ? '99+'
-                                        : '${widget.badge}',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w700,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 1,
+                                    ),
+                                    child: AweNumericText(
+                                      widget.badge > 99
+                                          ? '99+'
+                                          : '${widget.badge}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

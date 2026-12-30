@@ -3,7 +3,6 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../app/models.dart';
 import '../../shared/glass_surface.dart';
-import '../../theme/palette.dart';
 
 /// 轮盘上的一颗（对应 Awe/Feed/VideoWheel.swift WheelPetal）
 class WheelPetal {
@@ -66,7 +65,6 @@ class RadialWheel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = AweTheme.dark().colorScheme;
     return IgnorePointer(
       child: TweenAnimationBuilder<double>(
         tween: Tween(begin: 0.0, end: 1.0),
@@ -77,10 +75,7 @@ class RadialWheel extends StatelessWidget {
             opacity: AlwaysStoppedAnimation(t.clamp(0.0, 1.0)),
             child: Transform.translate(
               offset: center,
-              child: Transform.scale(
-                scale: 0.86 + 0.14 * t,
-                child: child,
-              ),
+              child: Transform.scale(scale: 0.86 + 0.14 * t, child: child),
             ),
           );
         },
@@ -102,15 +97,15 @@ class RadialWheel extends StatelessWidget {
                   ),
                 ),
               ),
-              for (var i = 0; i < petals.length && i < VideoWheel.offsets.length; i++)
+              for (
+                var i = 0;
+                i < petals.length && i < VideoWheel.offsets.length;
+                i++
+              )
                 Positioned(
                   left: VideoWheel.offsets[i].dx - 44,
                   top: VideoWheel.offsets[i].dy - 58,
-                  child: _WheelBubble(
-                    petal: petals[i],
-                    picked: selected == i,
-                    scheme: scheme,
-                  ),
+                  child: _WheelBubble(petal: petals[i], picked: selected == i),
                 ),
             ],
           ),
@@ -121,15 +116,10 @@ class RadialWheel extends StatelessWidget {
 }
 
 class _WheelBubble extends StatelessWidget {
-  const _WheelBubble({
-    required this.petal,
-    required this.picked,
-    required this.scheme,
-  });
+  const _WheelBubble({required this.petal, required this.picked});
 
   final WheelPetal petal;
   final bool picked;
-  final ColorScheme scheme;
 
   @override
   Widget build(BuildContext context) {
@@ -147,9 +137,7 @@ class _WheelBubble extends StatelessWidget {
                   color: Color(0xFFFFFFFF),
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
-                  shadows: [
-                    Shadow(color: Color(0x80000000), blurRadius: 2),
-                  ],
+                  shadows: [Shadow(color: Color(0x80000000), blurRadius: 2)],
                 ),
               ),
             ),
@@ -159,17 +147,25 @@ class _WheelBubble extends StatelessWidget {
             curve: AweMotion.springCurve(AweMotion.snappy, seconds: 0.2),
             child: AweGlassSurface(
               borderRadius: BorderRadius.circular(999),
-              styleOverride: picked
-                  ? LiquidGlassStyle.tinted(scheme, const Color(0xFFFFFFFF))
-                  : AweGlassStyle.regular(scheme),
               child: SizedBox(
                 width: 58,
                 height: 58,
-                child: Center(
-                  child: Icon(
-                    petal.icon,
-                    size: 22,
-                    color: picked ? const Color(0xFF161823) : const Color(0xFFFFFFFF),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: picked
+                        ? const Color(0x2EFFFFFF)
+                        : const Color(0x00000000),
+                    border: picked
+                        ? Border.all(color: const Color(0xB3FFFFFF), width: 1.4)
+                        : null,
+                  ),
+                  child: Center(
+                    child: Icon(
+                      petal.icon,
+                      size: 22,
+                      color: const Color(0xFFFFFFFF),
+                    ),
                   ),
                 ),
               ),
@@ -183,9 +179,7 @@ class _WheelBubble extends StatelessWidget {
                 color: Color(0xFFFFFFFF),
                 fontSize: 11,
                 fontWeight: FontWeight.w500,
-                shadows: [
-                  Shadow(color: Color(0x80000000), blurRadius: 2),
-                ],
+                shadows: [Shadow(color: Color(0x80000000), blurRadius: 2)],
               ),
             ),
           ),
@@ -196,6 +190,7 @@ class _WheelBubble extends StatelessWidget {
 }
 
 /// 松手落在清晰度上之后弹出的档位条（对应 QualityPicker.swift）
+/// 进出都走 GlassBar/右上角同款玻璃弹簧显隐（AweGlassReveal），不再一帧硬切。
 class QualityPicker extends StatelessWidget {
   const QualityPicker({
     super.key,
@@ -203,69 +198,90 @@ class QualityPicker extends StatelessWidget {
     required this.current,
     required this.onPick,
     required this.onDismiss,
+    this.visible = true,
   });
 
   final List<VideoQuality> levels;
   final VideoQuality? current;
   final ValueChanged<VideoQuality> onPick;
   final VoidCallback onDismiss;
+  final bool visible;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = AweTheme.dark().colorScheme;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        PressRegion(
-          onTap: onDismiss,
-          child: const ColoredBox(color: Color(0x00000000)),
-        ),
-        Center(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final q in levels) ...[
-                  if (q != levels.first) const SizedBox(width: 8),
-                  PressRegion(
-                    onTap: () => onPick(q),
-                    child: AweGlassSurface(
-                      borderRadius: BorderRadius.circular(21),
-                      styleOverride: q.title == current?.title
-                          ? LiquidGlassStyle.tinted(scheme, const Color(0xFFFFFFFF))
-                          : AweGlassStyle.regular(scheme),
-                      child: SizedBox(
-                        height: 42,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 15),
-                          child: Center(
-                            widthFactor: 1.0,
-                            child: Text(
-                              q.title,
-                              style: TextStyle(
+    return IgnorePointer(
+      ignoring: !visible,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (visible)
+            PressRegion(
+              onTap: onDismiss,
+              child: const ColoredBox(color: Color(0x00000000)),
+            ),
+          Center(
+            child: AweGlassReveal(
+              visible: visible,
+              scaleFrom: 0.86,
+              bounce: 0.22,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final q in levels) ...[
+                      if (q != levels.first) const SizedBox(width: 8),
+                      PressRegion(
+                        onTap: () => onPick(q),
+                        child: AweGlassSurface(
+                          borderRadius: BorderRadius.circular(21),
+                          child: SizedBox(
+                            height: 42,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(21),
                                 color: q.title == current?.title
-                                    ? const Color(0xFF161823)
-                                    : const Color(0xFFFFFFFF),
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
+                                    ? const Color(0x2EFFFFFF)
+                                    : const Color(0x00000000),
+                                border: q.title == current?.title
+                                    ? Border.all(
+                                        color: const Color(0xB3FFFFFF),
+                                        width: 1.4,
+                                      )
+                                    : null,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 15,
+                                ),
+                                child: Center(
+                                  widthFactor: 1.0,
+                                  child: Text(
+                                    q.title,
+                                    style: const TextStyle(
+                                      color: Color(0xFFFFFFFF),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
-                ],
-              ],
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

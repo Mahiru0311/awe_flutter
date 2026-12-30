@@ -8,6 +8,8 @@ import 'package:prism_ui/prism_ui.dart';
 import '../app/models.dart';
 import '../core/app_feed.dart';
 import '../core/douyin_bridge.dart';
+import '../core/inbox.dart';
+import '../core/native_im.dart';
 import '../screens/listen/listen_screen.dart';
 import '../screens/live/live_room_screen.dart';
 import '../screens/messages/messages_screen.dart';
@@ -44,6 +46,10 @@ class AppRoute {
     this.author,
     this.posts,
     this.chatTitle,
+    this.zoomFrom,
+    this.liveTarget,
+    this.liveLineup,
+    this.imConversation,
   });
 
   final AppRouteType type;
@@ -52,9 +58,25 @@ class AppRoute {
   final List<Post>? posts;
   final String? chatTitle;
 
-  static const feed = AppRoute._(AppRouteType.feed);
+  /// 进入直播间时携带的房间与同批推荐列表（上下滑切换）
+  final LiveRoom? liveTarget;
+  final List<LiveRoom>? liveLineup;
+
+  /// 进入私信会话时携带的会话对象
+  final ImConversation? imConversation;
+
+  /// 从源矩形（如首页「回到刚才的视频」胶囊）放大的 zoom 转场起点；
+  /// 为 null 时走普通卡片页滑入。
+  final Rect? zoomFrom;
+
+  /// 主播放页（带频道栏与完整侧边工具）；可带起始作品下标，
+  /// 供首页「回到刚才的视频」直接回到上次看的那条。
+  static AppRoute feed([int index = 0, Rect? zoomFrom]) =>
+      AppRoute._(AppRouteType.feed, postIndex: index, zoomFrom: zoomFrom);
   static const wall = AppRoute._(AppRouteType.wall);
   static const live = AppRoute._(AppRouteType.live);
+  static AppRoute liveRoom(LiveRoom room, {List<LiveRoom> rooms = const []}) =>
+      AppRoute._(AppRouteType.live, liveTarget: room, liveLineup: rooms);
   static AppRoute listen([int index = 0]) =>
       AppRoute._(AppRouteType.listen, postIndex: index);
   static const search = AppRoute._(AppRouteType.search);
@@ -66,17 +88,23 @@ class AppRoute {
       AppRoute._(AppRouteType.watch, postIndex: index, posts: posts);
   static AppRoute authorPage(Author a) =>
       AppRoute._(AppRouteType.author, author: a);
-  static AppRoute chat(String title) =>
-      AppRoute._(AppRouteType.chat, chatTitle: title);
+  static AppRoute chat(ImConversation conversation) => AppRoute._(
+    AppRouteType.chat,
+    chatTitle: conversation.displayName,
+    imConversation: conversation,
+  );
 
   Widget buildScreen() {
     switch (type) {
       case AppRouteType.feed:
-        return const WatchScreen(isMain: true);
+        return WatchScreen(isMain: true, initialIndex: postIndex ?? 0);
       case AppRouteType.wall:
         return const WallScreen();
       case AppRouteType.live:
-        return const LiveRoomScreen();
+        return LiveRoomScreen(
+          initialRoom: liveTarget,
+          rooms: liveLineup ?? const [],
+        );
       case AppRouteType.listen:
         return ListenScreen(initialIndex: postIndex ?? 0);
       case AppRouteType.watch:
@@ -94,7 +122,10 @@ class AppRoute {
       case AppRouteType.login:
         return const LoginScreen();
       case AppRouteType.chat:
-        return ChatScreen(title: chatTitle ?? '私信');
+        return ChatScreen(
+          conversation: imConversation,
+          title: chatTitle ?? '私信',
+        );
     }
   }
 }
@@ -115,6 +146,8 @@ class StreamFeed {
 class AppRouter extends ChangeNotifier {
   AppRouter() {
     bridge.addListener(_onBridgeChanged);
+    Inbox.instance.addListener(notifyListeners);
+    NativeIm.instance.bind(bridge);
     _loadSettings();
   }
 
@@ -123,7 +156,8 @@ class AppRouter extends ChangeNotifier {
   final List<AppRoute> stack = [];
   StreamKind stream = StreamKind.recommended;
   AweAppearance appearance = AweAppearance.system;
-  LiquidGlassQuality? glassQuality = LiquidGlassQuality.standard;
+  LiquidGlassQuality? glassQuality = LiquidGlassQuality.ultra;
+
   /// 液态玻璃通透度 0.0(最厚) ~ 1.0(最透)，默认 0.5（对应 AweGlassStyle 原始参数）
   double glassTransparency = 0.5;
   bool useFloatingDock = false;
@@ -140,6 +174,11 @@ class AppRouter extends ChangeNotifier {
   String clarityPref = 'auto';
   bool danmakuOn = true;
   int danmakuLanes = 4;
+  double danmakuFontSize = 17;
+  double danmakuOpacity = 0.95;
+  double danmakuVertical = 0;
+  int danmakuSolidColor = 0xFFFFFF;
+  String danmakuColorMode = 'solid';
   bool hideBadges = false;
 
   /// 频道排序与隐藏（对齐 iOS StreamOrder）
@@ -192,7 +231,7 @@ class AppRouter extends ChangeNotifier {
 
   bool get isLoggedIn => bridge.isLoggedIn;
 
-  int get allUnread => 0;
+  int get allUnread => Inbox.instance.unread;
 
   void _onBridgeChanged() {
     notifyListeners();
@@ -238,47 +277,74 @@ class AppRouter extends ChangeNotifier {
         final gq = raw['glassQuality'];
         final glassQualityVersion =
             (raw['glassQualityVersion'] as num?)?.toInt() ?? 0;
-        migrateGlassQuality = glassQualityVersion < 1;
+        // v2：恢复实时动态液态玻璃的完整质量。v1 曾把 ultra 强制迁回 standard，
+        // 这里把旧版本保存的 standard 一并升回 ultra（关闭仍尊重用户选择）。
+        migrateGlassQuality = glassQualityVersion < 2;
         glassQuality = switch (gq) {
           'off' => null,
-          'standard' => LiquidGlassQuality.standard,
-          'ultra' when glassQualityVersion >= 1 => LiquidGlassQuality.ultra,
-          'ultra' => LiquidGlassQuality.standard,
-          _ => LiquidGlassQuality.standard,
+          'standard' when glassQualityVersion >= 2 =>
+            LiquidGlassQuality.standard,
+          _ => LiquidGlassQuality.ultra,
         };
         useFloatingDock = raw['floatingDock'] == true;
         autoPlayNext = raw['autoPlayNext'] == true;
-        feedSource = raw['feedSource'] == 'app' ? FeedSource.app : FeedSource.web;
+        feedSource = raw['feedSource'] == 'app'
+            ? FeedSource.app
+            : FeedSource.web;
         clarityPref = (raw['clarityPref'] ?? 'auto').toString();
         danmakuOn = raw['danmakuOn'] != false;
-        danmakuLanes = ((raw['danmakuLanes'] as num?)?.toInt() ?? 4).clamp(1, 8);
+        danmakuLanes = ((raw['danmakuLanes'] as num?)?.toInt() ?? 4).clamp(
+          1,
+          10,
+        );
+        danmakuFontSize = ((raw['danmakuFontSize'] as num?)?.toDouble() ?? 17)
+            .clamp(14, 20);
+        danmakuOpacity = ((raw['danmakuOpacity'] as num?)?.toDouble() ?? 0.95)
+            .clamp(0.3, 1);
+        danmakuVertical = ((raw['danmakuVertical'] as num?)?.toDouble() ?? 0)
+            .clamp(-1, 1);
+        danmakuSolidColor =
+            ((raw['danmakuSolidColor'] as num?)?.toInt() ?? 0xFFFFFF) &
+            0xFFFFFF;
+        final dcm = (raw['danmakuColorMode'] ?? 'solid').toString();
+        danmakuColorMode = const ['solid', 'random', 'rainbow'].contains(dcm)
+            ? dcm
+            : 'solid';
         hideBadges = raw['hideBadges'] == true;
-        glassTransparency = ((raw['glassTransparency'] as num?)?.toDouble() ?? 0.5)
-            .clamp(0.0, 1.0);
+        glassTransparency =
+            ((raw['glassTransparency'] as num?)?.toDouble() ?? 0.5).clamp(
+              0.0,
+              1.0,
+            );
         AweGlassTuning.setTransparency(glassTransparency);
         nearbyCityCode = (raw['nearbyCityCode'] ?? '110000').toString();
         nearbyCityName = (raw['nearbyCityName'] ?? '北京').toString();
         if (raw['searchHistory'] is List) {
           searchHistory
             ..clear()
-            ..addAll((raw['searchHistory'] as List)
-                .map((e) => e.toString())
-                .where((e) => e.isNotEmpty));
+            ..addAll(
+              (raw['searchHistory'] as List)
+                  .map((e) => e.toString())
+                  .where((e) => e.isNotEmpty),
+            );
         }
         final order = (raw['streamOrder'] is List)
             ? (raw['streamOrder'] as List)
-                .map((e) => StreamKind.values.where((s) => s.name == e))
-                .expand((e) => e)
-                .toList()
+                  .map((e) => StreamKind.values.where((s) => s.name == e))
+                  .expand((e) => e)
+                  .toList()
             : <StreamKind>[];
-        streamOrder = [...order, ...StreamKind.values.where((s) => !order.contains(s))];
+        streamOrder = [
+          ...order,
+          ...StreamKind.values.where((s) => !order.contains(s)),
+        ];
         hiddenStreams
           ..clear()
           ..addAll(
             (raw['hiddenStreams'] is List)
                 ? (raw['hiddenStreams'] as List)
-                    .map((e) => StreamKind.values.where((s) => s.name == e))
-                    .expand((e) => e)
+                      .map((e) => StreamKind.values.where((s) => s.name == e))
+                      .expand((e) => e)
                 : const <StreamKind>[],
           );
         _normalizeStreamOrder();
@@ -317,13 +383,18 @@ class AppRouter extends ChangeNotifier {
         'glassQuality': glassQuality == null
             ? 'off'
             : (glassQuality == LiquidGlassQuality.ultra ? 'ultra' : 'standard'),
-        'glassQualityVersion': 1,
+        'glassQualityVersion': 2,
         'floatingDock': useFloatingDock,
         'autoPlayNext': autoPlayNext,
         'feedSource': feedSource.name,
         'clarityPref': clarityPref,
         'danmakuOn': danmakuOn,
         'danmakuLanes': danmakuLanes,
+        'danmakuFontSize': danmakuFontSize,
+        'danmakuOpacity': danmakuOpacity,
+        'danmakuVertical': danmakuVertical,
+        'danmakuSolidColor': danmakuSolidColor,
+        'danmakuColorMode': danmakuColorMode,
         'hideBadges': hideBadges,
         'glassTransparency': glassTransparency,
         'streamOrder': streamOrder.map((e) => e.name).toList(),
@@ -374,6 +445,8 @@ class AppRouter extends ChangeNotifier {
     likedIds.clear();
     collectedIds.clear();
     followedIds.clear();
+    // 登录可能是切换账号；让上一个账号仍在途中的收件箱请求立即失效。
+    Inbox.instance.reset();
     _invalidateAllFeeds();
     showNotice('登录成功，正在更新推荐流…');
     notifyListeners();
@@ -401,6 +474,7 @@ class AppRouter extends ChangeNotifier {
     collectedIds.clear();
     followedIds.clear();
     _invalidateAllFeeds(clearPosts: true);
+    Inbox.instance.reset();
     notifyListeners();
     try {
       await bridge.clearCookiesAndLogout();
@@ -427,10 +501,18 @@ class AppRouter extends ChangeNotifier {
         final useAppCursor = cursor.startsWith('app:');
         final useWebCursor = cursor.startsWith('web:');
         final isFirstPage = cursor == '0';
-        if (!useAppCursor && (source == FeedSource.web || useWebCursor) && bridge.isReady) {
+        // 未登录时网页推荐流只有游客兜底内容（泛生活/中老年居多），优先走匿名
+        // App 推荐流（竖屏短视频、内容多样）；登录后仍用网页推荐流跟随账号喜好。
+        final preferWeb =
+            source == FeedSource.web &&
+            !useAppCursor &&
+            (bridge.isLoggedIn || useWebCursor);
+        if (preferWeb && bridge.isReady) {
           final apiCursor = useWebCursor ? cursor.substring(4) : cursor;
           try {
-            final page = await bridge.fetchRecommendedFeedPage(cursor: apiCursor);
+            final page = await bridge.fetchRecommendedFeedPage(
+              cursor: apiCursor,
+            );
             if (page.items.isNotEmpty || page.hasMore || !isFirstPage) {
               return (
                 posts: page.items,
@@ -472,7 +554,11 @@ class AppRouter extends ChangeNotifier {
         }
         try {
           final page = await bridge.fetchFollowingFeed(cursor: cursor);
-          return (posts: page.items, cursor: page.cursor, hasMore: page.hasMore);
+          return (
+            posts: page.items,
+            cursor: page.cursor,
+            hasMore: page.hasMore,
+          );
         } catch (_) {
           if (cursor != '0') rethrow;
           return (posts: const <Post>[], cursor: cursor, hasMore: false);
@@ -541,9 +627,18 @@ class AppRouter extends ChangeNotifier {
     if (w.isEmpty) return;
     searchHistory.remove(w);
     searchHistory.insert(0, w);
-    if (searchHistory.length > 10) searchHistory.removeRange(10, searchHistory.length);
+    if (searchHistory.length > 10) {
+      searchHistory.removeRange(10, searchHistory.length);
+    }
     notifyListeners();
     _scheduleSave();
+  }
+
+  void removeSearchHistory(String word) {
+    if (searchHistory.remove(word)) {
+      notifyListeners();
+      _scheduleSave();
+    }
   }
 
   void clearSearchHistory() {
@@ -601,7 +696,9 @@ class AppRouter extends ChangeNotifier {
         }
         if (kind == lastWatchedStream) {
           if (lastWatchedPostId != null) {
-            final found = page.posts.indexWhere((p) => p.id == lastWatchedPostId);
+            final found = page.posts.indexWhere(
+              (p) => p.id == lastWatchedPostId,
+            );
             lastWatchedIndex = found >= 0 ? found : 0;
             if (found < 0) lastWatchedPostId = null;
           } else {
@@ -880,32 +977,50 @@ class AppRouter extends ChangeNotifier {
   // ===== 路由 =====
 
   bool get isImmersive =>
-      stack.isEmpty ||
-      stack.last.type == AppRouteType.feed ||
-      stack.last.type == AppRouteType.watch ||
-      stack.last.type == AppRouteType.live;
+      stack.isNotEmpty &&
+      (stack.last.type == AppRouteType.feed ||
+          stack.last.type == AppRouteType.watch ||
+          stack.last.type == AppRouteType.live);
 
-  void open(AppRoute route) {
+  /// 启动首帧是否已经推入主播放页（在此之前根路由只画深色底，避免卡片墙闪一下）
+  final ValueNotifier<bool> booted = ValueNotifier(false);
+
+  /// 对齐 iOS Router.init 的 `path = [.feed]`：卡片墙是根，启动时在栈上直接放
+  /// 主播放页（不播打开动画）。返回时缩回卡片墙底部「回到刚才的视频」胶囊。
+  void startFeed() {
+    if (booted.value) return;
+    booted.value = true;
+    open(AppRoute.feed(0), instant: true);
+  }
+
+  void open(AppRoute route, {bool instant = false}) {
     final nav = navigatorKey.currentState;
     if (nav == null) return;
     stack.add(route);
     notifyListeners();
-    nav
-        .push<void>(
-          CardPageRoute<void>(
-            settings: RouteSettings(name: route.type.name),
+    final settings = RouteSettings(name: route.type.name);
+    final origin = route.zoomFrom;
+    final Route<void> page = route.type == AppRouteType.feed
+        ? ZoomOriginPageRoute<void>(
+            settings: settings,
+            origin: origin,
+            pillRectOf: resumePillScreenRect,
+            instant: instant,
             builder: (_) => route.buildScreen(),
-          ),
-        )
-        .whenComplete(() {
-          if (stack.isNotEmpty && stack.last == route) {
-            stack.removeLast();
-            notifyListeners();
-          } else {
-            stack.remove(route);
-            notifyListeners();
-          }
-        });
+          )
+        : CardPageRoute<void>(
+            settings: settings,
+            builder: (_) => route.buildScreen(),
+          );
+    nav.push<void>(page).whenComplete(() {
+      if (stack.isNotEmpty && stack.last == route) {
+        stack.removeLast();
+        notifyListeners();
+      } else {
+        stack.remove(route);
+        notifyListeners();
+      }
+    });
   }
 
   void pop() {
@@ -952,6 +1067,69 @@ class AppRouter extends ChangeNotifier {
     _scheduleSave();
   }
 
+  /// 回到刚才的视频（对齐 iOS Router.resume）：切回上次看的流，以主播放页
+  /// 打开并停在上次的作品上，侧边工具、频道栏与之前一致。
+  /// [zoomFrom] 为胶囊在屏幕上的矩形时，从胶囊原地放大进入（iOS zoom 转场）。
+  void resumeWatching(StreamKind kind, int index, {Rect? zoomFrom}) {
+    var target = kind;
+    var list = postsOf(target);
+    var at = index;
+    final postId = lastWatchedPostId;
+    // 上次的作品可能已随流刷新不在原流里：优先以作品 id 在已加载的流里找，
+    // 避免出现「流对不上作品」而打开别的频道（如误落到同城占位页）。
+    if (postId != null) {
+      var found = list.indexWhere((p) => p.id == postId);
+      if (found < 0) {
+        for (final s in [
+          shownStreams.contains(target) ? target : null,
+          ...shownStreams,
+        ]) {
+          if (s == null || s == target) continue;
+          final other = postsOf(s);
+          final hit = other.indexWhere((p) => p.id == postId);
+          if (hit >= 0) {
+            target = s;
+            list = other;
+            found = hit;
+            break;
+          }
+        }
+      }
+      if (found >= 0) at = found;
+    }
+    if (list.isEmpty) {
+      // 目标流还没内容（如未定位的同城）：退到有内容的流，避免打开占位页
+      final candidates = [
+        if (shownStreams.contains(StreamKind.recommended))
+          StreamKind.recommended,
+        ...shownStreams,
+      ];
+      for (final s in candidates) {
+        final other = postsOf(s);
+        if (other.isNotEmpty) {
+          target = s;
+          list = other;
+          final hit = postId == null
+              ? -1
+              : other.indexWhere((p) => p.id == postId);
+          at = hit >= 0 ? hit : at.clamp(0, other.length - 1);
+          break;
+        }
+      }
+    }
+    if (list.isEmpty) {
+      at = 0;
+    } else {
+      at = at.clamp(0, list.length - 1);
+    }
+    stream = target;
+    lastWatchedStream = target;
+    lastWatchedIndex = at;
+    notifyListeners();
+    ensureStreamLoaded(target);
+    open(AppRoute.feed(at, zoomFrom));
+  }
+
   void setResumeIndex(int index, {StreamKind? stream, String? postId}) {
     lastWatchedIndex = index;
     if (stream != null) lastWatchedStream = stream;
@@ -988,7 +1166,49 @@ class AppRouter extends ChangeNotifier {
   }
 
   void setDanmakuLanes(int value) {
-    danmakuLanes = value.clamp(1, 8);
+    final next = value.clamp(1, 10);
+    if (danmakuLanes == next) return;
+    danmakuLanes = next;
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void setDanmakuFontSize(double value) {
+    final next = value.clamp(14.0, 20.0);
+    if (danmakuFontSize == next) return;
+    danmakuFontSize = next;
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void setDanmakuOpacity(double value) {
+    final next = value.clamp(0.3, 1.0);
+    if (danmakuOpacity == next) return;
+    danmakuOpacity = next;
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void setDanmakuVertical(double value) {
+    final next = value.clamp(-1.0, 1.0);
+    if (danmakuVertical == next) return;
+    danmakuVertical = next;
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void setDanmakuSolidColor(int value) {
+    final next = value & 0xFFFFFF;
+    if (danmakuSolidColor == next) return;
+    danmakuSolidColor = next;
+    danmakuColorMode = 'solid';
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void setDanmakuColorMode(String mode) {
+    if (danmakuColorMode == mode) return;
+    danmakuColorMode = mode;
     notifyListeners();
     _scheduleSave();
   }
@@ -1049,6 +1269,7 @@ class AppRouter extends ChangeNotifier {
     _noticeTimer?.cancel();
     _saveTimer?.cancel();
     bridge.removeListener(_onBridgeChanged);
+    Inbox.instance.removeListener(notifyListeners);
     bridge.dispose();
     super.dispose();
   }

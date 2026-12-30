@@ -54,7 +54,8 @@ class _SearchScreenState extends State<SearchScreen> {
   ];
 
   static const _boards = ['抖音热榜', '娱乐榜', '社会榜', '挑战榜'];
-  static const Map<int, List<({int? rank, String title, String heat})>> _boardData = {
+  static const Map<int, List<({int? rank, String title, String heat})>>
+  _boardData = {
     0: [
       (rank: null, title: '如何用镜头记录城市里最温柔的蓝调时刻', heat: ''),
       (rank: 1, title: '2026 年度摄影作品里的光影细节盘点', heat: '1248万'),
@@ -85,6 +86,8 @@ class _SearchScreenState extends State<SearchScreen> {
   int _guessPage = 0;
   int _refreshTick = 0;
   int _selectedBoard = 0;
+  bool _showsAllHistory = false;
+  final Set<String> _hiddenDefaults = {};
   List<({int? rank, String title, String heat})> _realHot = const [];
 
   @override
@@ -185,8 +188,7 @@ class _SearchScreenState extends State<SearchScreen> {
     final epoch = _searchEpoch;
     setState(() => _loadingMore = true);
     try {
-      final page =
-          await router.bridge.searchGeneral(_query, cursor: _cursor);
+      final page = await router.bridge.searchGeneral(_query, cursor: _cursor);
       if (!mounted || epoch != _searchEpoch) return;
       final existing = _results.map((p) => p.id).toSet();
       final fresh = page.items.where((p) => existing.add(p.id)).toList();
@@ -227,60 +229,59 @@ class _SearchScreenState extends State<SearchScreen> {
     return Surface(
       color: AweColors.page(context),
       child: Stack(
-          children: [
-            Positioned.fill(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final wide = constraints.maxWidth >= 800;
-                  final pad = EdgeInsets.fromLTRB(16, topPad + 72, 16, 28);
-                  if (showResults) {
-                    return _buildResults(scheme, router, pad, wide: wide);
-                  }
-                  if (wide) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          width: 368,
-                          child: ListView(
-                            padding: pad,
-                            children: [
-                              _buildHistory(scheme, router),
-                              _buildGuesses(scheme, count: 8),
-                              const SizedBox(height: 12),
-                              Text(
-                                '猜你想看',
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              CardWall(posts: router.posts.take(4).toList()),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          child: ListView(
-                            padding: pad,
-                            children: [_buildHotBoards(scheme)],
-                          ),
-                        ),
-                      ],
-                    );
-                  }
-                  return ListView(
-                    padding: pad,
+        children: [
+          Positioned.fill(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 800;
+                final pad = EdgeInsets.fromLTRB(16, topPad + 72, 16, 28);
+                if (showResults) {
+                  return _buildResults(scheme, router, pad, wide: wide);
+                }
+                if (wide) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildHistory(scheme, router),
-                      _buildGuesses(scheme, count: 6),
-                      const SizedBox(height: 8),
-                      _buildHotBoards(scheme),
+                      SizedBox(
+                        width: 368,
+                        child: ListView(
+                          padding: pad,
+                          children: [
+                            _buildHistory(scheme, router),
+                            _buildGuesses(scheme, count: 8),
+                            const SizedBox(height: 12),
+                            Text(
+                              '猜你想看',
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            CardWall(posts: router.posts.take(4).toList()),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: ListView(
+                          padding: pad,
+                          children: [_buildHotBoards(scheme)],
+                        ),
+                      ),
                     ],
                   );
-                },
-              
+                }
+                return ListView(
+                  padding: pad,
+                  children: [
+                    _buildHistory(scheme, router),
+                    _buildGuesses(scheme, count: 6),
+                    const SizedBox(height: 8),
+                    _buildHotBoards(scheme),
+                  ],
+                );
+              },
             ),
           ),
 
@@ -344,9 +345,10 @@ class _SearchScreenState extends State<SearchScreen> {
                                         child: Opacity(
                                           opacity: grown,
                                           child: GooPane(
-                                            child: GestureDetector(
-                                              behavior: HitTestBehavior.opaque,
+                                            child: PressRegion(
                                               onTap: _resetSearch,
+                                              shape: AppShape.circle,
+                                              overlay: PressRegion.pressOverlay,
                                               child: SizedBox(
                                                 width: 44,
                                                 height: 44,
@@ -462,9 +464,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 Text(
                   _searchFailed
                       ? '请检查网络或稍后重试'
-                      : (router.isLoggedIn
-                          ? '换个关键词试试'
-                          : '登录抖音后可搜索更多内容'),
+                      : (router.isLoggedIn ? '换个关键词试试' : '登录抖音后可搜索更多内容'),
                   style: TextStyle(
                     color: scheme.onSurfaceVariant,
                     fontSize: 13,
@@ -525,10 +525,7 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
       ),
     );
-    final body = CardWall(
-      posts: _results,
-      onBeforeOpen: router.setResumeIndex,
-    );
+    final body = CardWall(posts: _results, onBeforeOpen: router.setResumeIndex);
     final footer = Padding(
       padding: const EdgeInsets.symmetric(vertical: 18),
       child: Center(
@@ -562,32 +559,68 @@ class _SearchScreenState extends State<SearchScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: ListView(
-              padding: pad,
-              children: [header, body, footer],
-            ),
+            child: ListView(padding: pad, children: [header, body, footer]),
           ),
           SizedBox(
             width: 320,
-            child: ListView(
-              padding: pad,
-              children: [_buildHotBoards(scheme)],
-            ),
+            child: ListView(padding: pad, children: [_buildHotBoards(scheme)]),
           ),
         ],
       );
     }
-    return ListView(
-      padding: pad,
-      children: [header, body, footer],
-    );
+    return ListView(padding: pad, children: [header, body, footer]);
   }
 
   Widget _buildHistory(ColorScheme scheme, AppRouter router) {
-    final history = router.searchHistory.isEmpty
-        ? _defaultHistory
-        : router.searchHistory;
+    final usingReal = router.searchHistory.isNotEmpty;
+    final history = usingReal
+        ? router.searchHistory
+        : _defaultHistory.where((w) => !_hiddenDefaults.contains(w)).toList();
     if (history.isEmpty) return const SizedBox.shrink();
+    final shown = history.take(_showsAllHistory ? 20 : 4).toList();
+
+    Future<void> confirmClear() async {
+      final ok = await showFloatingDialog<bool>(
+        context: context,
+        child: AlertDialog(
+          title: '清空历史记录',
+          actions: [
+            TextButton(
+              onPressed: () {
+                final nav = Navigator.of(context);
+                if (nav.canPop()) nav.pop(false);
+              },
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () {
+                final nav = Navigator.of(context);
+                if (nav.canPop()) nav.pop(true);
+              },
+              child: const Text('清空'),
+            ),
+          ],
+          child: const Text('确定清空全部搜索历史记录？', style: TextStyle(fontSize: 14)),
+        ),
+      );
+      if (ok != true) return;
+      HapticFeedback.lightImpact();
+      if (usingReal) {
+        router.clearSearchHistory();
+      } else {
+        setState(() => _hiddenDefaults.addAll(history));
+      }
+    }
+
+    void removeWord(String word) {
+      HapticFeedback.selectionClick();
+      if (usingReal) {
+        router.removeSearchHistory(word);
+      } else {
+        setState(() => _hiddenDefaults.add(word));
+      }
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -602,14 +635,12 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ),
             const Spacer(),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                HapticFeedback.lightImpact();
-                router.clearSearchHistory();
-              },
+            PressRegion(
+              onTap: confirmClear,
+              shape: AppShape.circle,
+              overlay: PressRegion.pressOverlay,
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -633,10 +664,38 @@ class _SearchScreenState extends State<SearchScreen> {
           ],
         ),
         _WordGrid(
-          words: history.take(6).toList(),
+          words: shown,
           onTap: _submit,
           textColor: scheme.onSurface,
+          menuBuilder: (word) => [
+            PopupMenuItem(
+              label: '删除',
+              danger: true,
+              onPressed: () => removeWord(word),
+            ),
+          ],
         ),
+        if (history.length > 4)
+          Center(
+            child: PressRegion(
+              onTap: () => setState(() => _showsAllHistory = !_showsAllHistory),
+              shape: const StadiumBorder(),
+              overlay: PressRegion.pressOverlay,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: Text(
+                  _showsAllHistory ? '收起' : '展开更多',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
+            ),
+          ),
         const SizedBox(height: 10),
       ],
     );
@@ -645,7 +704,8 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget _buildGuesses(ColorScheme scheme, {required int count}) {
     final start = (_guessPage * count) % _allGuesses.length;
     final slice = [
-      for (int i = 0; i < count; i++) _allGuesses[(start + i) % _allGuesses.length],
+      for (int i = 0; i < count; i++)
+        _allGuesses[(start + i) % _allGuesses.length],
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -661,8 +721,7 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ),
             const Spacer(),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
+            PressRegion(
               onTap: () {
                 HapticFeedback.lightImpact();
                 setState(() {
@@ -670,8 +729,10 @@ class _SearchScreenState extends State<SearchScreen> {
                   _refreshTick++;
                 });
               },
+              shape: AppShape.circle,
+              overlay: PressRegion.pressOverlay,
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -695,11 +756,7 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ],
         ),
-        _WordGrid(
-          words: slice,
-          onTap: _submit,
-          textColor: scheme.onSurface,
-        ),
+        _WordGrid(words: slice, onTap: _submit, textColor: scheme.onSurface),
       ],
     );
   }
@@ -718,21 +775,24 @@ class _SearchScreenState extends State<SearchScreen> {
             children: [
               for (int i = 0; i < _boards.length; i++) ...[
                 if (i > 0) const SizedBox(width: 24),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
+                PressRegion(
                   onTap: () {
                     HapticFeedback.selectionClick();
                     setState(() => _selectedBoard = i);
                   },
+                  shape: AppShape.circle,
+                  overlay: PressRegion.pressOverlay,
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
                     alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
                     child: Text(
                       _boards[i],
                       style: TextStyle(
                         fontSize: 15.5,
-                        fontWeight:
-                            i == _selectedBoard ? FontWeight.w700 : FontWeight.w400,
+                        fontWeight: i == _selectedBoard
+                            ? FontWeight.w700
+                            : FontWeight.w400,
                         color: i == _selectedBoard
                             ? scheme.onSurface
                             : scheme.onSurfaceVariant,
@@ -748,17 +808,22 @@ class _SearchScreenState extends State<SearchScreen> {
         for (final row in rows)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
+            child: PressRegion(
               onTap: () => _submit(row.title),
+              shape: RoundedSuperellipseBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+              overlay: PressRegion.pressOverlay,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: switch (row.rank) {
                     null => const Color(0xFF3B82F6).withValues(alpha: 0.09),
-                    1 || 2 || 3 =>
-                      const Color(0xFFF97316).withValues(alpha: 0.08),
-                    _ => (isDark ? Colors.white : Colors.black)
-                        .withValues(alpha: 0.03),
+                    1 ||
+                    2 ||
+                    3 => const Color(0xFFF97316).withValues(alpha: 0.08),
+                    _ => (isDark ? Colors.white : Colors.black).withValues(
+                      alpha: 0.03,
+                    ),
                   },
                   borderRadius: BorderRadius.circular(10),
                 ),
@@ -825,11 +890,13 @@ class _WordGrid extends StatelessWidget {
     required this.words,
     required this.onTap,
     required this.textColor,
+    this.menuBuilder,
   });
 
   final List<String> words;
   final ValueChanged<String> onTap;
   final Color textColor;
+  final List<PopupMenuItem> Function(String word)? menuBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -853,9 +920,10 @@ class _WordGrid extends StatelessWidget {
   }
 
   Widget _cell(String word) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    final body = PressRegion(
       onTap: () => onTap(word),
+      shape: const RoundedRectangleBorder(),
+      overlay: PressRegion.pressOverlay,
       child: Container(
         constraints: const BoxConstraints(minHeight: 38),
         alignment: Alignment.centerLeft,
@@ -867,5 +935,8 @@ class _WordGrid extends StatelessWidget {
         ),
       ),
     );
+    final menu = menuBuilder;
+    if (menu == null) return body;
+    return ContextMenuRegion(menuBuilder: (_) => menu(word), child: body);
   }
 }

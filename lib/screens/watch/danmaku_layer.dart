@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import 'dart:math' as math;
+
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -26,6 +28,10 @@ class DanmakuLayer extends StatefulWidget {
     required this.speed,
     this.topInset = 0,
     this.bottomInset = 0,
+    this.fontSize = 17,
+    this.opacity = 0.95,
+    this.vertical = 0,
+    this.solidColor = const Color(0xFFFFFFFF),
   });
 
   final List<DanmakuItem> items;
@@ -37,6 +43,10 @@ class DanmakuLayer extends StatefulWidget {
   final double speed;
   final double topInset;
   final double bottomInset;
+  final double fontSize;
+  final double opacity;
+  final double vertical;
+  final Color solidColor;
 
   static const double travelSec = 8.5;
   static const double laneHeight = 26;
@@ -73,7 +83,8 @@ class _DanmakuLayerState extends State<DanmakuLayer>
   void didUpdateWidget(DanmakuLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     // 与视频进度对齐：拖进度、切作品、回退时以视频为准
-    final jumped = (widget.positionSec - _lastParentSec).abs() > 0.45 ||
+    final jumped =
+        (widget.positionSec - _lastParentSec).abs() > 0.45 ||
         widget.items != oldWidget.items;
     if (jumped) {
       _virtualSec = widget.positionSec;
@@ -92,7 +103,8 @@ class _DanmakuLayerState extends State<DanmakuLayer>
   }
 
   void _syncRunning() {
-    final shouldRun = widget.enabled && widget.playing && widget.items.isNotEmpty;
+    final shouldRun =
+        widget.enabled && widget.playing && widget.items.isNotEmpty;
     if (shouldRun && !_ticker.isActive) {
       _lastTickUs = -1;
       _lastEmitUs = -1;
@@ -132,7 +144,10 @@ class _DanmakuLayerState extends State<DanmakuLayer>
         old.top == top &&
         old.lanes == lanes &&
         old.laneH == laneH &&
-        old.colorMode == widget.colorMode) {
+        old.colorMode == widget.colorMode &&
+        old.fontSize == widget.fontSize &&
+        old.opacity == widget.opacity &&
+        old.solidColor == widget.solidColor) {
       return old;
     }
     old?.dispose();
@@ -143,6 +158,9 @@ class _DanmakuLayerState extends State<DanmakuLayer>
       lanes: lanes,
       laneH: laneH,
       colorMode: widget.colorMode,
+      fontSize: widget.fontSize,
+      opacity: widget.opacity,
+      solidColor: widget.solidColor,
     );
     _schedule = next;
     return next;
@@ -160,11 +178,17 @@ class _DanmakuLayerState extends State<DanmakuLayer>
             builder: (context, constraints) {
               final w = constraints.maxWidth;
               final h = constraints.maxHeight;
-              final top = widget.topInset + 86;
-              final usable =
-                  (h - top - widget.bottomInset - 120).clamp(60.0, 9999.0);
-              final lanes = widget.lanes.clamp(1, 8);
-              final laneH = (usable / lanes).clamp(18.0, 34.0);
+              final bandTop = widget.topInset + 86;
+              final bandBottom = widget.bottomInset + 120;
+              final usable = (h - bandTop - bandBottom).clamp(60.0, 9999.0);
+              final lanes = widget.lanes.clamp(1, 10);
+              final minLane = widget.fontSize + 8;
+              final laneH = math.max(
+                minLane,
+                (usable / lanes).clamp(18.0, 44.0),
+              );
+              final maxShift = math.max(0.0, usable - lanes * laneH);
+              final top = bandTop + widget.vertical.clamp(-1.0, 1.0) * maxShift;
               final schedule = _scheduleFor(
                 width: w,
                 top: top,
@@ -212,6 +236,9 @@ class _DanmakuSchedule {
     required this.lanes,
     required this.laneH,
     required this.colorMode,
+    required this.fontSize,
+    required this.opacity,
+    required this.solidColor,
     required this.runs,
   });
 
@@ -221,6 +248,9 @@ class _DanmakuSchedule {
   final int lanes;
   final double laneH;
   final DanmakuColorMode colorMode;
+  final double fontSize;
+  final double opacity;
+  final Color solidColor;
   final List<_DanmakuRun> runs;
 
   static const int _maxInput = 360;
@@ -235,16 +265,25 @@ class _DanmakuSchedule {
     Color(0xFFF78C6B),
   ];
 
-  static Color colorFor(DanmakuItem item, int index, DanmakuColorMode mode) {
-    switch (mode) {
-      case DanmakuColorMode.solid:
-        return const Color(0xFFFFFFFF);
-      case DanmakuColorMode.random:
-        return _randomPalette[item.id.hashCode.abs() % _randomPalette.length];
-      case DanmakuColorMode.rainbow:
-        final hue = ((item.offsetSec * 60) + index * 37) % 360;
-        return HSVColor.fromAHSV(1, hue.toDouble(), 0.62, 1).toColor();
-    }
+  static Color colorFor(
+    DanmakuItem item,
+    int index,
+    DanmakuColorMode mode,
+    Color solid,
+    double opacity,
+  ) {
+    final base = switch (mode) {
+      DanmakuColorMode.solid => solid,
+      DanmakuColorMode.random =>
+        _randomPalette[item.id.hashCode.abs() % _randomPalette.length],
+      DanmakuColorMode.rainbow => HSVColor.fromAHSV(
+        1,
+        ((item.offsetSec * 60) + index * 37) % 360,
+        0.62,
+        1,
+      ).toColor(),
+    };
+    return base.withValues(alpha: opacity.clamp(0.0, 1.0));
   }
 
   static _DanmakuSchedule build({
@@ -254,6 +293,9 @@ class _DanmakuSchedule {
     required int lanes,
     required double laneH,
     required DanmakuColorMode colorMode,
+    required double fontSize,
+    required double opacity,
+    required Color solidColor,
   }) {
     final runs = <_DanmakuRun>[];
     if (width <= 0 || lanes <= 0) {
@@ -264,6 +306,9 @@ class _DanmakuSchedule {
         lanes: lanes,
         laneH: laneH,
         colorMode: colorMode,
+        fontSize: fontSize,
+        opacity: opacity,
+        solidColor: solidColor,
         runs: runs,
       );
     }
@@ -276,7 +321,9 @@ class _DanmakuSchedule {
       final key = '$text|${(item.offsetSec * 4).round()}';
       if (!seen.add(key)) continue;
       clean.add(
-        text == item.text ? item : (id: item.id, text: text, offsetSec: item.offsetSec),
+        text == item.text
+            ? item
+            : (id: item.id, text: text, offsetSec: item.offsetSec),
       );
     }
     clean.sort((a, b) => a.offsetSec.compareTo(b.offsetSec));
@@ -291,11 +338,13 @@ class _DanmakuSchedule {
         text: TextSpan(
           text: item.text,
           style: TextStyle(
-            color: colorFor(item, k, colorMode),
-            fontSize: 15,
+            color: colorFor(item, k, colorMode, solidColor, opacity),
+            fontSize: fontSize,
             fontWeight: FontWeight.w600,
             height: 1.2,
-            shadows: const [Shadow(color: Color(0x99000000), offset: Offset(0, 1))],
+            shadows: const [
+              Shadow(color: Color(0x99000000), offset: Offset(0, 1)),
+            ],
           ),
         ),
         maxLines: 1,
@@ -316,12 +365,7 @@ class _DanmakuSchedule {
         continue;
       }
       runs.add(
-        _DanmakuRun(
-          item: item,
-          lane: lane,
-          width: textWidth,
-          painter: painter,
-        ),
+        _DanmakuRun(item: item, lane: lane, width: textWidth, painter: painter),
       );
       final clear = (textWidth + _gap) * travel / (width + textWidth + 24);
       freeAt[lane] = item.offsetSec + clear;
@@ -333,6 +377,9 @@ class _DanmakuSchedule {
       lanes: lanes,
       laneH: laneH,
       colorMode: colorMode,
+      fontSize: fontSize,
+      opacity: opacity,
+      solidColor: solidColor,
       runs: runs,
     );
   }
@@ -463,8 +510,9 @@ class _DanmakuInputBarState extends State<DanmakuInputBar> {
                                 Text(
                                   '发一条弹幕…',
                                   style: TextStyle(
-                                    color: const Color(0xFFFFFFFF)
-                                        .withValues(alpha: 0.56),
+                                    color: const Color(
+                                      0xFFFFFFFF,
+                                    ).withValues(alpha: 0.56),
                                     fontSize: 14.5,
                                   ),
                                 ),
@@ -537,12 +585,15 @@ class AweGlassCircleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = AweTheme.dark().colorScheme;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    // 与 GlassBar 同一套按压反馈：ElasticPress 弹性 + PressRegion 按压高光
+    return AweElasticControl(
       onTap: onTap,
-      child: LiquidGlass(
+      maxGrowth: 8,
+      builder: (context, pressed, glow) => AweGlassStyleTween(
         style: AweGlassStyle.regular(scheme),
         borderRadius: BorderRadius.circular(size / 2),
+        pressed: pressed,
+        glow: glow,
         child: SizedBox(
           width: size,
           height: size,

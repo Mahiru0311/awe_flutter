@@ -5,13 +5,18 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'app/router.dart';
 import 'app/ui_localizations.dart';
-import 'screens/watch/watch_screen.dart';
+import 'core/awe_audio_service.dart';
+import 'screens/wall/wall_screen.dart';
 import 'shared/glass_surface.dart';
 import 'theme/palette.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AweGlassTuning.bind();
+  // 听抖音后台播放：先初始化 MediaSession / 前台服务，失败时不影响前台使用
+  await AweAudioService.init();
+  // 已移除横屏播放：全程竖屏，不做任何方向切换
+  SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   runApp(const AweApp());
 }
@@ -44,6 +49,8 @@ class _AweAppState extends State<AweApp> {
   void initState() {
     super.initState();
     _router.addListener(_onRouterChanged);
+    // 对齐 iOS Router.init `path = [.feed]`：首帧后把主播放页压到卡片墙根路由上
+    WidgetsBinding.instance.addPostFrameCallback((_) => _router.startFeed());
   }
 
   void _onRouterChanged() {
@@ -77,7 +84,14 @@ class _AweAppState extends State<AweApp> {
         liquidGlass: _router.glassQuality,
         onGenerateRoute: (settings) => HomeRoute<void>(
           settings: settings,
-          builder: (_) => const KeyboardInsetHold(child: WatchScreen(isMain: true)),
+          // 卡片墙是根路由（对齐 iOS RootView：NavigationStack 根为 WallScreen），
+          // 主播放页作为路由压在其上；未 boot 前只铺深色底避免闪一下墙。
+          builder: (_) => ValueListenableBuilder<bool>(
+            valueListenable: _router.booted,
+            builder: (_, booted, __) => booted
+                ? const KeyboardInsetHold(child: WallScreen())
+                : const ColoredBox(color: Color(0xFF0B0C10)),
+          ),
         ),
         // 单一根 Navigator，彻底修复系统返回 / 预测性返回直接退出应用的问题！
         builder: (context, child) {
@@ -89,7 +103,8 @@ class _AweAppState extends State<AweApp> {
                 value: SystemUiOverlayStyle(
                   statusBarColor: Colors.transparent,
                   systemNavigationBarColor: Colors.transparent,
-                  statusBarIconBrightness: _router.isImmersive ||
+                  statusBarIconBrightness:
+                      _router.isImmersive ||
                           scheme.brightness == Brightness.dark
                       ? Brightness.light
                       : Brightness.dark,
@@ -106,14 +121,18 @@ class _AweAppState extends State<AweApp> {
                       child: IgnorePointer(
                         child: AnimatedSwitcher(
                           duration: const Duration(milliseconds: 360),
-                          switchInCurve: AweMotion.springCurve(AweMotion.droplet),
+                          switchInCurve: AweMotion.springCurve(
+                            AweMotion.droplet,
+                          ),
                           switchOutCurve: Curves.easeInCubic,
                           transitionBuilder: (child, anim) {
                             return FadeTransition(
                               opacity: anim,
                               child: ScaleTransition(
-                                scale: Tween<double>(begin: 0.88, end: 1.0)
-                                    .animate(anim),
+                                scale: Tween<double>(
+                                  begin: 0.88,
+                                  end: 1.0,
+                                ).animate(anim),
                                 child: SlideTransition(
                                   position: Tween<Offset>(
                                     begin: const Offset(0, -0.35),
@@ -125,7 +144,9 @@ class _AweAppState extends State<AweApp> {
                             );
                           },
                           child: _router.notice == null
-                              ? const SizedBox.shrink(key: ValueKey('notice_empty'))
+                              ? const SizedBox.shrink(
+                                  key: ValueKey('notice_empty'),
+                                )
                               : Center(
                                   key: ValueKey(_router.notice),
                                   child: AweGlassBanner(

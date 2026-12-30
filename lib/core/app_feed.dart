@@ -63,7 +63,9 @@ class AppFeed {
   static Future<String> _loadOrCreateDeviceId() async {
     try {
       final dir = await getApplicationSupportDirectory();
-      final file = File('${dir.path}${Platform.pathSeparator}awe_device_id.txt');
+      final file = File(
+        '${dir.path}${Platform.pathSeparator}awe_device_id.txt',
+      );
       if (await file.exists()) {
         final saved = (await file.readAsString()).trim();
         if (RegExp(r'^\d{15,16}$').hasMatch(saved)) return saved;
@@ -78,10 +80,12 @@ class AppFeed {
   }
 
   /// 推荐：App 首页那条流（匿名，不能带账号）。
-  /// cursor 是上一页使用的 refresh_index；第一页从 0 开始。
+  /// 对齐 iOS HomeFeed.round：进程内单调递增，下拉刷新也不回到第 1 轮，
+  /// 否则每次刷新都是同一批首屏内容。
+  static int _homeRound = 0;
+
   static Future<AppFeedPage> fetchHomeFeedPage({String cursor = '0'}) async {
-    final previousRound = int.tryParse(cursor) ?? 0;
-    final round = previousRound + 1;
+    final round = ++_homeRound;
     final uri = Uri.https('aweme.snssdk.com', '/aweme/v1/feed/', {
       'aid': '1128',
       'app_name': 'aweme',
@@ -97,12 +101,15 @@ class AppFeed {
       'version_name': '41.6.0',
     });
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
     try {
       final request = await client.getUrl(uri);
       request.headers.set(HttpHeaders.userAgentHeader, appUserAgent);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final response = await request.close().timeout(const Duration(seconds: 12));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
       if (response.statusCode != 200) {
         throw HttpException('HTTP ${response.statusCode}', uri: uri);
       }
@@ -177,14 +184,20 @@ class AppFeed {
 
   /// 同城真实视频流分页。每页按顺序请求两个 refresh_index，
   /// 第二批失败时保留其游标，供下一次触底重试。
+  /// 对齐 iOS NearbyFeed.round：进程内单调递增（每次前进两轮），
+  /// 下拉刷新不回到第 1 轮。
+  static int _nearbyRound = 0;
+
   static Future<AppFeedPage> fetchNearbyPage({
     String city = '110000',
     String cursor = '0',
     int count = 20,
   }) async {
     final base = int.tryParse(cursor) ?? 0;
-    final firstRound = base + 1;
-    final secondRound = base + 2;
+    final start = base > 0 ? base : _nearbyRound;
+    final firstRound = start + 1;
+    final secondRound = start + 2;
+    if (secondRound > _nearbyRound) _nearbyRound = secondRound;
     final first = await _fetchNearbyRoundPage(
       city: city,
       count: count,
@@ -254,18 +267,17 @@ class AppFeed {
       'feed_style': '0',
     };
 
-    final uri = Uri.https(
-      'aweme.snssdk.com',
-      '/aweme/v1/nearby/feed/',
-      params,
-    );
+    final uri = Uri.https('aweme.snssdk.com', '/aweme/v1/nearby/feed/', params);
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
     try {
       final request = await client.getUrl(uri);
       request.headers.set(HttpHeaders.userAgentHeader, userAgent);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final response = await request.close().timeout(const Duration(seconds: 12));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
       if (response.statusCode != 200) {
         throw HttpException('HTTP ${response.statusCode}', uri: uri);
       }
@@ -314,17 +326,16 @@ class AppFeed {
       'refresh_index': '$_fallRound',
     };
 
-    final uri = Uri.https(
-      'aweme.snssdk.com',
-      '/aweme/v2/fall/feed/',
-      params,
-    );
+    final uri = Uri.https('aweme.snssdk.com', '/aweme/v2/fall/feed/', params);
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
     try {
       final request = await client.getUrl(uri);
       request.headers.set(HttpHeaders.userAgentHeader, userAgent);
-      final response = await request.close().timeout(const Duration(seconds: 12));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
       if (response.statusCode != 200) {
         return const [];
       }
@@ -351,9 +362,10 @@ class AppFeed {
   /// 1:1 复刻 FallFeed.swift:24-31：跳过 Android/iOS 解不开的 .image (H.266)；
   /// heic 比 jpeg 小一半多，先用它
   static String? _pickFallPicture(_Proto p) {
-    final all = <String>[...p.texts(2), ...p.texts(3)]
-        .where((u) => u.startsWith('http'))
-        .toList();
+    final all = <String>[
+      ...p.texts(2),
+      ...p.texts(3),
+    ].where((u) => u.startsWith('http')).toList();
     for (final ext in const ['heic', 'jpeg', 'jpg', 'webp', 'png']) {
       for (final u in all) {
         final path = Uri.tryParse(u)?.path.toLowerCase() ?? '';
@@ -395,7 +407,8 @@ class AppFeed {
         .firstOrNull
         ?.replaceFirst('http://', 'https://');
 
-    final palette = _fallbackPalettes[id.hashCode.abs() % _fallbackPalettes.length];
+    final palette =
+        _fallbackPalettes[id.hashCode.abs() % _fallbackPalettes.length];
     return Post(
       id: id,
       author: Author(
@@ -435,7 +448,9 @@ class AppFeed {
     if (video is! Map<String, dynamic>) return null;
 
     final playAddr = video['play_addr'];
-    final playList = playAddr is Map<String, dynamic> ? playAddr['url_list'] : null;
+    final playList = playAddr is Map<String, dynamic>
+        ? playAddr['url_list']
+        : null;
     // 1:1 对齐 DouyinBridge.swift:1273-1283：直连 CDN(douyinvod) 易返回 403，优先选 /aweme/v1/play/ 重定向地址
     final videoUrl = _pickRedirectUrl(playList) ?? _firstHttpUrl(playList);
     if (videoUrl == null) return null;
@@ -443,12 +458,11 @@ class AppFeed {
     // 1:1 对齐 DouyinBridge.swift:1290-1292：优先 origin_cover（竖屏原比例首帧）
     final originCover = video['origin_cover'];
     final cover = video['cover'];
-    final coverUrl = _firstHttpUrl(
+    final coverUrl =
+        _firstHttpUrl(
           originCover is Map<String, dynamic> ? originCover['url_list'] : null,
         ) ??
-        _firstHttpUrl(
-          cover is Map<String, dynamic> ? cover['url_list'] : null,
-        );
+        _firstHttpUrl(cover is Map<String, dynamic> ? cover['url_list'] : null);
 
     final durationMs = (video['duration'] as num?)?.toInt() ?? 0;
     final durationSec = max(1, (durationMs / 1000).round());
@@ -501,13 +515,17 @@ class AppFeed {
     final createTime = (a['create_time'] as num?)?.toInt();
     final cityName = (a['city']?.toString() ?? '').trim();
 
-    final palette = _fallbackPalettes[id.hashCode.abs() % _fallbackPalettes.length];
+    final palette =
+        _fallbackPalettes[id.hashCode.abs() % _fallbackPalettes.length];
     final qualities = _parseQualities(video);
 
     return Post(
       id: id,
       author: Author(
-        id: authorMap['sec_uid']?.toString() ?? authorMap['uid']?.toString() ?? id,
+        id:
+            authorMap['sec_uid']?.toString() ??
+            authorMap['uid']?.toString() ??
+            id,
         name: authorName.isEmpty ? '抖音用户' : authorName,
         place: cityName,
         avatarColor: palette.first,
@@ -542,12 +560,24 @@ class AppFeed {
     final seen = <String>{};
     for (final r in raw) {
       if (r is! Map) continue;
-      final addr = r['play_addr'] is Map ? r['play_addr'] as Map : null;
-      final url = _pickRedirectUrl(addr?['url_list']) ?? _firstHttpUrl(addr?['url_list']);
-      if (url == null) continue;
+      // 对齐 iOS withAudio/decodable/weakGear：dash 档没有音轨，末位 _2 是 ByteVC2
+      // 解不了，弱网档 adapt_lowest/lower ≤1080p 不进清晰度列表。
+      final gear = (r['gear_name'] ?? r['quality_type'] ?? '').toString();
+      final format = (r['format'] ?? '').toString();
+      if (format.isNotEmpty && format != 'mp4') continue;
+      if (RegExp(r'_2$').hasMatch(gear)) continue;
       final h = (r['height'] as num?)?.toInt() ?? 0;
       final w = (r['width'] as num?)?.toInt() ?? 0;
-      final gear = (r['gear_name'] ?? r['quality_type'] ?? '').toString();
+      final res = h > 0 && w > 0 ? (h < w ? h : w) : h;
+      if (RegExp(r'adapt_lowest|lower', caseSensitive: false).hasMatch(gear) &&
+          res <= 1080) {
+        continue;
+      }
+      final addr = r['play_addr'] is Map ? r['play_addr'] as Map : null;
+      final url =
+          _pickRedirectUrl(addr?['url_list']) ??
+          _firstHttpUrl(addr?['url_list']);
+      if (url == null) continue;
       var title = '';
       final m = RegExp(r'(\d{3,4})[pP]?').firstMatch(gear);
       if (m != null) {
@@ -563,7 +593,8 @@ class AppFeed {
       out.add(VideoQuality(title: title, url: url));
     }
     out.sort((a, b) {
-      int val(String s) => int.tryParse(s.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+      int val(String s) =>
+          int.tryParse(s.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
       return val(b.title).compareTo(val(a.title));
     });
     return out;
@@ -584,7 +615,8 @@ class AppFeed {
   static String? _firstHttpUrl(dynamic list) {
     if (list is! List) return null;
     for (final e in list) {
-      if (e is String && (e.startsWith('https://') || e.startsWith('http://'))) {
+      if (e is String &&
+          (e.startsWith('https://') || e.startsWith('http://'))) {
         return e.replaceFirst('http://', 'https://');
       }
     }
@@ -650,7 +682,9 @@ class _Proto {
         case 2:
           final n = varint();
           if (n == null || n < 0 || n > data.length - i) return;
-          (_bytes[field] ??= <Uint8List>[]).add(Uint8List.sublistView(data, i, i + n));
+          (_bytes[field] ??= <Uint8List>[]).add(
+            Uint8List.sublistView(data, i, i + n),
+          );
           i += n;
         default:
           return;
@@ -668,9 +702,8 @@ class _Proto {
     return first == null ? null : _Proto(first);
   }
 
-  List<String> texts(int field) => allBytes(field)
-      .map((b) => utf8.decode(b, allowMalformed: true))
-      .toList();
+  List<String> texts(int field) =>
+      allBytes(field).map((b) => utf8.decode(b, allowMalformed: true)).toList();
 
   String? text(int field) => texts(field).firstOrNull;
 }

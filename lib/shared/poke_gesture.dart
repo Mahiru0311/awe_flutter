@@ -38,12 +38,7 @@ class PokeHeartsController extends ChangeNotifier {
       _timers.remove(expired.id)?.cancel();
     }
     hearts.add(
-      PokeHeart(
-        id: id,
-        position: position,
-        tiltDegrees: tilt,
-        size: size,
-      ),
+      PokeHeart(id: id, position: position, tiltDegrees: tilt, size: size),
     );
     HapticFeedback.mediumImpact();
     notifyListeners();
@@ -270,9 +265,13 @@ class _HeartBurst extends StatefulWidget {
 
 class _HeartBurstState extends State<_HeartBurst>
     with SingleTickerProviderStateMixin {
+  // 对齐 Poke.swift HeartBurst：
+  // - 出现：.bouncy(duration 0.3, extraBounce 0.2) 0.4 → 1.0（带回弹）
+  // - 停留到 0.45s
+  // - 消失：.easeIn(duration 0.35).delay(0.45) 1.0 → 1.35、透明度 1 → 0、上移 60
   late final AnimationController _anim = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 900),
+    duration: const Duration(milliseconds: 1000),
   )..forward();
 
   @override
@@ -287,26 +286,30 @@ class _HeartBurstState extends State<_HeartBurst>
     return AnimatedBuilder(
       animation: _anim,
       builder: (context, child) {
-        final t = _anim.value;
-        // 对齐 Poke.swift:99-100: scale 0.4 -> 1.0 -> 1.35, opacity 0 -> 1 -> 0
+        final ms = _anim.value * 1000.0;
         final double scale;
         final double opacity;
-        if (t < 0.22) {
-          final p = Curves.easeOutBack.transform((t / 0.22).clamp(0.0, 1.0));
+        final double lift;
+        if (ms < 300) {
+          // 弹性放大：easeOutBack 近似 SwiftUI .bouncy(0.3, extraBounce 0.2) 的回弹
+          final p = Curves.easeOutBack.transform((ms / 300).clamp(0.0, 1.0));
           scale = 0.4 + 0.6 * p;
-          opacity = (t / 0.16).clamp(0.0, 1.0);
-        } else if (t < 0.55) {
+          opacity = (ms / 110).clamp(0.0, 1.0);
+          lift = 0;
+        } else if (ms < 450) {
           scale = 1.0;
           opacity = 1.0;
+          lift = 0;
         } else {
-          final p = Curves.easeIn.transform(((t - 0.55) / 0.45).clamp(0.0, 1.0));
+          final p = Curves.easeIn.transform(((ms - 450) / 350).clamp(0.0, 1.0));
           scale = 1.0 + 0.35 * p;
           opacity = 1.0 - p;
+          lift = 60 * p;
         }
         return Opacity(
           opacity: opacity,
           child: Transform.translate(
-            offset: Offset(0, -24 * t),
+            offset: Offset(0, -lift),
             child: Transform.rotate(
               angle: tiltRad,
               child: Transform.scale(scale: scale, child: child),

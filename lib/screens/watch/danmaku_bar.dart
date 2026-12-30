@@ -5,13 +5,235 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../shared/awe_animations.dart';
 import '../../shared/glass_surface.dart';
-import '../../theme/palette.dart';
 
 enum DanmakuColorMode { solid, random, rainbow }
 
+/// 弹幕单色可选的预设色板（RGB，不带 alpha）
+const List<int> danmakuPresetColors = [
+  0xFFFFFF,
+  0xFE2C55,
+  0xFFD166,
+  0x4CC9F0,
+  0x06D6A0,
+  0xC084FC,
+  0xFF9F43,
+  0x94A3B8,
+];
+
+DanmakuColorMode danmakuColorModeFromName(String name) {
+  return switch (name) {
+    'random' => DanmakuColorMode.random,
+    'rainbow' => DanmakuColorMode.rainbow,
+    _ => DanmakuColorMode.solid,
+  };
+}
+
+/// 行数步进器：— 4 ＋（对应 iOS LaneStepper）
+class DanmakuLaneStepper extends StatelessWidget {
+  const DanmakuLaneStepper({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.min = 1,
+    this.max = 10,
+    this.height = 28,
+    this.buttonWidth = 32,
+  });
+
+  final int value;
+  final ValueChanged<int> onChanged;
+  final int min;
+  final int max;
+  final double height;
+  final double buttonWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget key(String symbol, bool enabled, VoidCallback onTap) {
+      return PressRegion(
+        onTap: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                onTap();
+              }
+            : null,
+        shape: const StadiumBorder(),
+        overlay: PressRegion.pressOverlay,
+        child: SizedBox(
+          width: buttonWidth,
+          height: height,
+          child: Center(
+            child: Text(
+              symbol,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: enabled ? 0.95 : 0.3),
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          key('−', value > min, () => onChanged(value - 1)),
+          SizedBox(
+            width: 28,
+            child: Center(
+              child: AweNumericText(
+                '$value',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          key('＋', value < max, () => onChanged(value + 1)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 取色器：单色预设 + 随机（一条一色）/ 彩虹（渐变）
+/// 对应 iOS DanmakuColors（ColorPicker + random + rainbow）
+class DanmakuColorPicker extends StatelessWidget {
+  const DanmakuColorPicker({
+    super.key,
+    required this.colorMode,
+    required this.solidColor,
+    required this.onModeChanged,
+    required this.onColorChanged,
+    this.swatchSize = 22,
+    this.spacing = 8,
+  });
+
+  final DanmakuColorMode colorMode;
+  final int solidColor;
+  final ValueChanged<DanmakuColorMode> onModeChanged;
+  final ValueChanged<int> onColorChanged;
+  final double swatchSize;
+  final double spacing;
+
+  Widget _dot({
+    required BuildContext context,
+    required bool selected,
+    required VoidCallback onTap,
+    required Widget child,
+    String? semantic,
+  }) {
+    final ink = ColorScheme.of(context).onSurface;
+    return Semantics(
+      label: semantic,
+      button: true,
+      selected: selected,
+      child: PressRegion(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        shape: const CircleBorder(),
+        overlay: PressRegion.pressOverlay,
+        child: Container(
+          width: swatchSize + 6,
+          height: swatchSize + 6,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: selected ? ink : Colors.transparent,
+              width: 1.8,
+            ),
+          ),
+          child: SizedBox(width: swatchSize, height: swatchSize, child: child),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = ColorScheme.of(context).onSurface;
+    return Wrap(
+      spacing: spacing,
+      runSpacing: spacing,
+      alignment: WrapAlignment.end,
+      children: [
+        for (final c in danmakuPresetColors)
+          _dot(
+            context: context,
+            selected: colorMode == DanmakuColorMode.solid && solidColor == c,
+            semantic: '弹幕颜色',
+            onTap: () => onColorChanged(c),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0xFF000000 | c),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: ink.withValues(alpha: 0.22),
+                  width: 1,
+                ),
+              ),
+            ),
+          ),
+        _dot(
+          context: context,
+          selected: colorMode == DanmakuColorMode.random,
+          semantic: '随机颜色',
+          onTap: () => onModeChanged(DanmakuColorMode.random),
+          child: const DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: SweepGradient(
+                colors: [
+                  Color(0xFFEF4444),
+                  Color(0xFFF59E0B),
+                  Color(0xFF10B981),
+                  Color(0xFF3B82F6),
+                  Color(0xFFA855F7),
+                  Color(0xFFEF4444),
+                ],
+              ),
+            ),
+          ),
+        ),
+        _dot(
+          context: context,
+          selected: colorMode == DanmakuColorMode.rainbow,
+          semantic: '彩虹颜色',
+          onTap: () => onModeChanged(DanmakuColorMode.rainbow),
+          child: const DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                colors: [
+                  Color(0xFFFE2C55),
+                  Color(0xFFF59E0B),
+                  Color(0xFF38BDF8),
+                  Color(0xFFA855F7),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// 1:1 复刻 Awe/Feed/DanmakuBar.swift：
 /// - 淡淡的「弹」字小开关（关闭时斜线缩放出现，保持画面干净不抢镜）
-/// - 点击展开玻璃设置面板：开关、行数步进器（— 4 ＋）、颜色模式（纯色/随机/彩虹）
+/// - 点击展开玻璃设置面板：开关、行数步进器、字号、不透明度、位置、颜色
 class DanmakuSwitch extends StatefulWidget {
   const DanmakuSwitch({
     super.key,
@@ -21,6 +243,14 @@ class DanmakuSwitch extends StatefulWidget {
     this.onLanesChanged,
     this.colorMode = DanmakuColorMode.solid,
     this.onColorModeChanged,
+    this.fontSize = 17,
+    this.onFontSizeChanged,
+    this.opacity = 0.95,
+    this.onOpacityChanged,
+    this.vertical = 0,
+    this.onVerticalChanged,
+    this.solidColor = 0xFFFFFF,
+    this.onSolidColorChanged,
     this.onWrite,
   });
 
@@ -30,6 +260,14 @@ class DanmakuSwitch extends StatefulWidget {
   final ValueChanged<int>? onLanesChanged;
   final DanmakuColorMode colorMode;
   final ValueChanged<DanmakuColorMode>? onColorModeChanged;
+  final double fontSize;
+  final ValueChanged<double>? onFontSizeChanged;
+  final double opacity;
+  final ValueChanged<double>? onOpacityChanged;
+  final double vertical;
+  final ValueChanged<double>? onVerticalChanged;
+  final int solidColor;
+  final ValueChanged<int>? onSolidColorChanged;
 
   /// 打开写弹幕输入条（对应 iOS DanmakuSwitch(write:)）
   final VoidCallback? onWrite;
@@ -47,178 +285,130 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_open)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0.85, end: 1.0),
-              duration: const Duration(milliseconds: 260),
-              curve: AweMotion.springCurve(AweMotion.droplet),
-              builder: (context, scale, child) => Transform.scale(
-                scale: scale,
-                alignment: Alignment.bottomLeft,
-                child: child,
-              ),
-              child: LiquidGlass(
-                style: AweGlassStyle.regular(ColorScheme.of(context)),
-                borderRadius: BorderRadius.circular(20),
-                child: Container(
-                  width: 248,
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          const Text(
-                            '弹幕',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
+        // 设置面板常驻挂载：点「弹」展开/收起都走玻璃弹簧进出场（与列表页右上角
+        // 按钮同款 BarItemPresence 曲线），不再一帧出现/消失。
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: AweGlassReveal(
+            visible: _open,
+            scaleFrom: 0.86,
+            alignment: Alignment.bottomLeft,
+            duration: const Duration(milliseconds: 360),
+            bounce: 0.22,
+            child: LiquidGlass(
+              style: AweGlassStyle.regular(ColorScheme.of(context)),
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                width: 264,
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          '弹幕',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
                           ),
-                          const Spacer(),
-                          Switch(
-                            value: widget.isOn,
-                            onChanged: (v) {
-                              HapticFeedback.selectionClick();
-                              widget.onToggle(v);
-                            },
-                          ),
-                        ],
-                      ),
-                      if (widget.isOn) ...[
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Text(
-                              '行数',
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.72),
-                                fontSize: 13,
-                              ),
-                            ),
-                            const Spacer(),
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.10),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _stepBtn('−', () {
-                                    if (widget.lanes > 1) {
-                                      HapticFeedback.selectionClick();
-                                      widget.onLanesChanged?.call(widget.lanes - 1);
-                                    }
-                                  }),
-                                  SizedBox(
-                                    width: 28,
-                                    child: Center(
-                                      child: AweNumericText(
-                                        '${widget.lanes}',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  _stepBtn('＋', () {
-                                    if (widget.lanes < 8) {
-                                      HapticFeedback.selectionClick();
-                                      widget.onLanesChanged?.call(widget.lanes + 1);
-                                    }
-                                  }),
-                                ],
-                              ),
-                            ),
-                          ],
                         ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Text(
+                        const Spacer(),
+                        Switch(
+                          value: widget.isOn,
+                          onChanged: (v) {
+                            HapticFeedback.selectionClick();
+                            widget.onToggle(v);
+                          },
+                        ),
+                      ],
+                    ),
+                    if (widget.isOn) ...[
+                      const SizedBox(height: 10),
+                      _row(
+                        '行数',
+                        DanmakuLaneStepper(
+                          value: widget.lanes,
+                          onChanged: (v) => widget.onLanesChanged?.call(v),
+                        ),
+                      ),
+                      _sliderRow(
+                        '字号',
+                        value: widget.fontSize.clamp(14.0, 20.0),
+                        min: 14,
+                        max: 20,
+                        divisions: 6,
+                        onChanged: (v) => widget.onFontSizeChanged?.call(v),
+                        valueLabel: '${widget.fontSize.round()}',
+                      ),
+                      _sliderRow(
+                        '不透明度',
+                        value: widget.opacity.clamp(0.3, 1.0),
+                        min: 0.3,
+                        max: 1,
+                        divisions: 14,
+                        onChanged: (v) => widget.onOpacityChanged?.call(v),
+                        valueLabel: '${(widget.opacity * 100).round()}%',
+                      ),
+                      _sliderRow(
+                        '位置',
+                        value: widget.vertical.clamp(-1.0, 1.0),
+                        min: -1,
+                        max: 1,
+                        divisions: 20,
+                        onChanged: (v) => widget.onVerticalChanged?.call(v),
+                        valueLabel: widget.vertical <= -0.05
+                            ? '偏上'
+                            : widget.vertical >= 0.05
+                            ? '偏下'
+                            : '居中',
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
                               '颜色',
                               style: TextStyle(
                                 color: Colors.white.withValues(alpha: 0.72),
                                 fontSize: 13,
                               ),
                             ),
-                            const Spacer(),
-                            _swatch(
-                              label: '白',
-                              selected:
-                                  widget.colorMode == DanmakuColorMode.solid,
-                              decoration: const BoxDecoration(
-                                color: Colors.white,
-                                shape: BoxShape.circle,
-                              ),
-                              onTap: () => widget.onColorModeChanged
-                                  ?.call(DanmakuColorMode.solid),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: DanmakuColorPicker(
+                              colorMode: widget.colorMode,
+                              solidColor: widget.solidColor,
+                              onModeChanged: (v) =>
+                                  widget.onColorModeChanged?.call(v),
+                              onColorChanged: (v) =>
+                                  widget.onSolidColorChanged?.call(v),
                             ),
-                            const SizedBox(width: 10),
-                            _swatch(
-                              label: '随机',
-                              selected:
-                                  widget.colorMode == DanmakuColorMode.random,
-                              decoration: const BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: SweepGradient(
-                                  colors: [
-                                    Color(0xFFEF4444),
-                                    Color(0xFFF59E0B),
-                                    Color(0xFF10B981),
-                                    Color(0xFF3B82F6),
-                                    Color(0xFFA855F7),
-                                    Color(0xFFEF4444),
-                                  ],
-                                ),
-                              ),
-                              onTap: () => widget.onColorModeChanged
-                                  ?.call(DanmakuColorMode.random),
-                            ),
-                            const SizedBox(width: 10),
-                            _swatch(
-                              label: '彩虹',
-                              selected:
-                                  widget.colorMode == DanmakuColorMode.rainbow,
-                              decoration: const BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: LinearGradient(
-                                  colors: [
-                                    Color(0xFFFE2C55),
-                                    Color(0xFFF59E0B),
-                                    Color(0xFF38BDF8),
-                                    Color(0xFFA855F7),
-                                  ],
-                                ),
-                              ),
-                              onTap: () => widget.onColorModeChanged
-                                  ?.call(DanmakuColorMode.rainbow),
-                            ),
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ],
-                  ),
+                  ],
                 ),
               ),
             ),
           ),
+        ),
         // 「弹」字小开关 + 「发」写弹幕（DanmakuBar.swift）
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
+            PressRegion(
               onTap: () {
                 HapticFeedback.lightImpact();
                 setState(() => _open = !_open);
               },
+              shape: AppShape.circle,
+              overlay: PressRegion.pressOverlay,
               child: SizedBox(
                 width: 36,
                 height: 32,
@@ -228,13 +418,15 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
                     children: [
                       AnimatedContainer(
                         duration: const Duration(milliseconds: 200),
+                        curve: AweMotion.springCurve(AweMotion.snappy),
                         width: 22,
                         height: 18,
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(5),
                           border: Border.all(
-                            color: Colors.white
-                                .withValues(alpha: widget.isOn ? 0.65 : 0.40),
+                            color: Colors.white.withValues(
+                              alpha: widget.isOn ? 0.65 : 0.40,
+                            ),
                             width: 1,
                           ),
                         ),
@@ -244,8 +436,9 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w600,
-                            color: Colors.white
-                                .withValues(alpha: widget.isOn ? 0.72 : 0.42),
+                            color: Colors.white.withValues(
+                              alpha: widget.isOn ? 0.72 : 0.42,
+                            ),
                           ),
                         ),
                       ),
@@ -253,6 +446,7 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
                       AnimatedScale(
                         scale: widget.isOn ? 0.0 : 1.0,
                         duration: const Duration(milliseconds: 200),
+                        curve: AweMotion.springCurve(AweMotion.snappy),
                         child: Transform.rotate(
                           angle: 52 * math.pi / 180,
                           child: Container(
@@ -271,9 +465,10 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
               ),
             ),
             if (widget.onWrite != null)
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
+              PressRegion(
                 onTap: widget.onWrite,
+                shape: AppShape.circle,
+                overlay: PressRegion.pressOverlay,
                 child: SizedBox(
                   width: 36,
                   height: 32,
@@ -307,50 +502,68 @@ class _DanmakuSwitchState extends State<DanmakuSwitch> {
     );
   }
 
-  Widget _stepBtn(String symbol, VoidCallback onTap) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: SizedBox(
-        width: 32,
-        height: 28,
-        child: Center(
-          child: Text(
-            symbol,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
+  Widget _row(String label, Widget trailing) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.72),
+              fontSize: 13,
             ),
           ),
-        ),
+          const Spacer(),
+          trailing,
+        ],
       ),
     );
   }
 
-  Widget _swatch({
-    required String label,
-    required bool selected,
-    required BoxDecoration decoration,
-    required VoidCallback onTap,
+  Widget _sliderRow(
+    String label, {
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+    required String valueLabel,
   }) {
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: Container(
-        width: 24,
-        height: 24,
-        padding: const EdgeInsets.all(2),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: selected ? AweColors.brand : Colors.transparent,
-            width: 1.6,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.72),
+              fontSize: 13,
+            ),
           ),
-        ),
-        child: DecoratedBox(decoration: decoration),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Slider(
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+            ),
+          ),
+          SizedBox(
+            width: 40,
+            child: Text(
+              valueLabel,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -104,9 +104,7 @@ class _MeScreenState extends State<MeScreen> {
       name: loggedIn ? '我的抖音' : '未登录',
       place: '',
       avatarColor: AweColors.brand,
-      bio: loggedIn
-          ? '已登录抖音账号，下方展示你的收藏作品'
-          : '登录后可查看个人主页、收藏与关注内容',
+      bio: loggedIn ? '已登录抖音账号，下方展示你的收藏作品' : '登录后可查看个人主页、收藏与关注内容',
       followers: '—',
       likes: '—',
       following: '${router.followedIds.length}',
@@ -300,151 +298,167 @@ class _ProfileView extends StatelessWidget {
     return Surface(
       color: AweColors.page(context),
       child: Stack(
-          children: [
-            Positioned.fill(
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(14, topPad + 72, 14, 36),
-                children: [
-                  Row(
-                    children: [
-                      AweAvatar(author: author, size: 68),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    author.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: scheme.onSurface,
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                                if (trailing != null) ...[
-                                  const SizedBox(width: 10),
-                                  trailing!,
-                                ],
-                              ],
-                            ),
-                            if (author.place.isNotEmpty) ...[
-                              const SizedBox(height: 3),
-                              Text(
-                                author.place,
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (author.bio.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Text(
-                      author.bio,
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 14,
-                        height: 1.4,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      _Stat(value: author.likes, label: '获赞'),
-                      const SizedBox(width: 24),
-                      _Stat(value: author.following, label: '关注'),
-                      const SizedBox(width: 24),
-                      _Stat(value: author.followers, label: '粉丝'),
-                      const SizedBox(width: 24),
-                      _Stat(value: '${posts.length}', label: wallLabel),
-                    ],
-                  ),
-                  const SizedBox(height: 22),
-                  if (isMe && !loggedIn)
-                    _ProfileEmpty(
-                      title: '登录抖音账号',
-                      subtitle: '登录后查看你的收藏作品墙',
-                      actionLabel: '去登录',
-                      onAction: onLogin,
-                    )
-                  else if (loading)
-                    const _ProfileEmpty(
-                      title: '正在加载…',
-                      subtitle: '正在拉取作品列表',
-                    )
-                  else if (posts.isEmpty)
-                    _ProfileEmpty(
-                      title: failed
-                          ? '加载失败'
-                          : (isMe ? '还没有收藏作品' : '该主页暂无可展示的作品'),
-                      subtitle: failed ? '请检查网络或登录状态后重试' : '稍后再来看看',
-                      actionLabel: '重新加载',
-                      onAction: onRetry,
-                    )
-                  else ...[
-                    CardWall(posts: posts, onBeforeOpen: onOpenPost),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      child: Center(
-                        child: hasMore
-                            ? AweGlassPill(
-                                height: 40,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 20),
-                                style: AweGlassStyle.regular(scheme),
-                                onTap: onLoadMore,
+        children: [
+          Positioned.fill(
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(14, topPad + 72, 14, 36),
+              children: [
+                Row(
+                  children: [
+                    AweAvatar(author: author, size: 68),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
                                 child: Text(
-                                  loadingMore ? '正在加载…' : '加载更多',
+                                  author.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: scheme.onSurface,
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                              )
-                            : Text(
-                                loaded ? '没有更多了' : '',
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12.5,
-                                ),
                               ),
+                              if (trailing != null) ...[
+                                const SizedBox(width: 10),
+                                trailing!,
+                              ],
+                            ],
+                          ),
+                          if (author.place.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              author.place,
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
+                ),
+                if (author.bio.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    author.bio,
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 14,
+                      height: 1.4,
+                    ),
+                  ),
                 ],
-              ),
-            ),
-            Positioned(
-              top: topPad + 8,
-              left: 14,
-              right: 14,
-              child: LiquidGlassGroup(
-                child: Row(
+                const SizedBox(height: 18),
+                Row(
                   children: [
+                    _Stat(value: author.likes, label: '获赞'),
+                    const SizedBox(width: 24),
+                    _Stat(value: author.following, label: '关注'),
+                    const SizedBox(width: 24),
+                    _Stat(value: author.followers, label: '粉丝'),
+                    const SizedBox(width: 24),
+                    _Stat(value: '${posts.length}', label: wallLabel),
+                  ],
+                ),
+                const SizedBox(height: 22),
+                if (isMe && !loggedIn)
+                  _ProfileEmpty(
+                    title: '登录抖音账号',
+                    subtitle: '登录后查看你的收藏作品墙',
+                    actionLabel: '去登录',
+                    onAction: onLogin,
+                  )
+                else if (loading)
+                  const _ProfileEmpty(title: '正在加载…', subtitle: '正在拉取作品列表')
+                else if (posts.isEmpty)
+                  _ProfileEmpty(
+                    title: failed ? '加载失败' : (isMe ? '还没有收藏作品' : '该主页暂无可展示的作品'),
+                    subtitle: failed ? '请检查网络或登录状态后重试' : '稍后再来看看',
+                    actionLabel: '重新加载',
+                    onAction: onRetry,
+                  )
+                else ...[
+                  CardWall(posts: posts, onBeforeOpen: onOpenPost),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 18),
+                    child: Center(
+                      child: hasMore
+                          ? AweGlassPill(
+                              height: 40,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                              ),
+                              style: AweGlassStyle.regular(scheme),
+                              onTap: onLoadMore,
+                              child: Text(
+                                loadingMore ? '正在加载…' : '加载更多',
+                                style: TextStyle(
+                                  color: scheme.onSurface,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            )
+                          : Text(
+                              loaded ? '没有更多了' : '',
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Positioned(
+            top: topPad + 8,
+            left: 14,
+            right: 14,
+            child: LiquidGlassGroup(
+              child: Row(
+                children: [
+                  BarItemPresence(
+                    child: AweGlassPill(
+                      height: 44,
+                      padding: EdgeInsets.zero,
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Icon(
+                            AweGlyphs.back,
+                            size: 20,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (isMe)
                     BarItemPresence(
                       child: AweGlassPill(
                         height: 44,
                         padding: EdgeInsets.zero,
-                        onTap: () => Navigator.of(context).maybePop(),
+                        onTap: () => router.open(AppRoute.settings),
                         child: SizedBox(
                           width: 44,
                           height: 44,
                           child: Center(
                             child: Icon(
-                              AweGlyphs.back,
+                              AweGlyphs.settings,
                               size: 20,
                               color: scheme.onSurface,
                             ),
@@ -452,32 +466,12 @@ class _ProfileView extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const Spacer(),
-                    if (isMe)
-                      BarItemPresence(
-                        child: AweGlassPill(
-                          height: 44,
-                          padding: EdgeInsets.zero,
-                          onTap: () => router.open(AppRoute.settings),
-                          child: SizedBox(
-                            width: 44,
-                            height: 44,
-                            child: Center(
-                              child: Icon(
-                                AweGlyphs.settings,
-                                size: 20,
-                                color: scheme.onSurface,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
+      ),
     );
   }
 }

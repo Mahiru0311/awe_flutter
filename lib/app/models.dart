@@ -47,6 +47,135 @@ class VideoQuality {
   final String url;
 }
 
+/// 抖音直播间的展示与播放信息（对应 AweCore DYLiveRoom / LiveRoom）
+class LiveRoom {
+  const LiveRoom({
+    required this.id,
+    required this.webRid,
+    required this.title,
+    required this.owner,
+    this.avatar,
+    this.cover,
+    this.viewers = '',
+    this.hls = const {},
+    this.flv = const {},
+    this.portrait = true,
+    this.ownerSec,
+    this.ownerUid,
+    this.ownerFollow,
+    this.isDemo = false,
+  });
+
+  final String id;
+  final String webRid;
+  final String title;
+  final String owner;
+  final String? avatar;
+  final String? cover;
+  final String viewers;
+  final Map<String, String> hls;
+  final Map<String, String> flv;
+  final bool portrait;
+  final String? ownerSec;
+  final String? ownerUid;
+  final int? ownerFollow;
+  final bool isDemo;
+
+  bool get hasStream => hls.isNotEmpty || flv.isNotEmpty;
+
+  /// 对齐 iOS LiveRoom.liveStreams：优先 HLS 高清线路，再退回 FLV / 其它 HLS
+  List<String> get streamUrls {
+    final out = <String>[];
+    for (final k in const ['HD1', 'FULL_HD1', 'SD2', 'SD1']) {
+      final u = hls[k];
+      if (u != null && u.isNotEmpty && !out.contains(u)) out.add(u);
+    }
+    final flvKeys = flv.keys.toList()..sort();
+    for (final k in ['HD1', 'FULL_HD1', 'SD2', 'SD1', ...flvKeys]) {
+      final u = flv[k];
+      if (u != null && u.isNotEmpty && !out.contains(u)) out.add(u);
+    }
+    for (final u in hls.values) {
+      if (u.isNotEmpty && !out.contains(u)) out.add(u);
+    }
+    for (final u in flv.values) {
+      if (u.isNotEmpty && !out.contains(u)) out.add(u);
+    }
+    return out;
+  }
+
+  String? get bestStream => streamUrls.isEmpty ? null : streamUrls.first;
+  String get webUrl => webRid.isEmpty
+      ? 'https://live.douyin.com/'
+      : 'https://live.douyin.com/$webRid';
+
+  Author toAuthor() => Author(
+    id: (ownerSec?.isNotEmpty ?? false)
+        ? ownerSec!
+        : ((ownerUid?.isNotEmpty ?? false) ? ownerUid! : id),
+    name: owner.isEmpty ? '抖音主播' : owner,
+    avatarUrl: avatar,
+    uid: ownerUid,
+    avatarColor: const Color(0xFF4F46E5),
+  );
+
+  LiveRoom copyWith({
+    String? webRid,
+    Map<String, String>? hls,
+    Map<String, String>? flv,
+    String? viewers,
+    String? title,
+    String? owner,
+    String? avatar,
+    String? cover,
+  }) => LiveRoom(
+    id: id,
+    webRid: webRid ?? this.webRid,
+    title: title ?? this.title,
+    owner: owner ?? this.owner,
+    avatar: avatar ?? this.avatar,
+    cover: cover ?? this.cover,
+    viewers: viewers ?? this.viewers,
+    hls: hls ?? this.hls,
+    flv: flv ?? this.flv,
+    portrait: portrait,
+    ownerSec: ownerSec,
+    ownerUid: ownerUid,
+    ownerFollow: ownerFollow,
+    isDemo: isDemo,
+  );
+
+  static LiveRoom fromMap(Map<String, dynamic> m) {
+    String s(dynamic v) => v?.toString() ?? '';
+    Map<String, String> streams(dynamic raw) {
+      final out = <String, String>{};
+      if (raw is Map) {
+        for (final e in raw.entries) {
+          final v = e.value?.toString() ?? '';
+          if (v.isNotEmpty) out[e.key.toString()] = v;
+        }
+      }
+      return out;
+    }
+
+    return LiveRoom(
+      id: s(m['id']),
+      webRid: s(m['webRid']),
+      title: s(m['title']),
+      owner: s(m['owner']),
+      avatar: s(m['avatar']).isEmpty ? null : s(m['avatar']),
+      cover: s(m['cover']).isEmpty ? null : s(m['cover']),
+      viewers: s(m['viewers']),
+      hls: streams(m['hls']),
+      flv: streams(m['flv']),
+      portrait: m['portrait'] != false,
+      ownerSec: s(m['ownerSec']).isEmpty ? null : s(m['ownerSec']),
+      ownerUid: s(m['ownerUID']).isEmpty ? null : s(m['ownerUID']),
+      ownerFollow: (m['ownerFollow'] as num?)?.toInt(),
+    );
+  }
+}
+
 /// 对应 DouyinBridge.swift 的真实评论结构（DYComment）
 class CommentItem {
   const CommentItem({
@@ -80,20 +209,20 @@ class CommentItem {
   final bool isAuthor;
 
   CommentItem copyWith({int? digg, bool? userDigged}) => CommentItem(
-        id: id,
-        text: text,
-        name: name,
-        avatarUrl: avatarUrl,
-        digg: digg ?? this.digg,
-        time: time,
-        replies: replies,
-        ip: ip,
-        userDigged: userDigged ?? this.userDigged,
-        imageUrls: imageUrls,
-        replyToName: replyToName,
-        uid: uid,
-        isAuthor: isAuthor,
-      );
+    id: id,
+    text: text,
+    name: name,
+    avatarUrl: avatarUrl,
+    digg: digg ?? this.digg,
+    time: time,
+    replies: replies,
+    ip: ip,
+    userDigged: userDigged ?? this.userDigged,
+    imageUrls: imageUrls,
+    replyToName: replyToName,
+    uid: uid,
+    isAuthor: isAuthor,
+  );
 
   String get likesLabel =>
       digg >= 10000 ? '${(digg / 10000).toStringAsFixed(1)}万' : '$digg';
@@ -144,6 +273,7 @@ class Post {
     this.isCollected = false,
     this.isReal = false,
     this.qualities = const [],
+    this.liveRoom,
   });
 
   final String id;
@@ -170,6 +300,9 @@ class Post {
   final bool isReal;
   final List<VideoQuality> qualities;
 
+  /// 直播卡片对应的真实直播间（普通作品为 null）
+  final LiveRoom? liveRoom;
+
   /// 对应 DouyinBridge.swift:59：107 = 西瓜视频 → 1，其余 0
   int get diggItemType => awemeType == 107 ? 1 : 0;
 }
@@ -179,7 +312,12 @@ final List<Post> demoPosts = [
   const Post(
     id: 'p1',
     words: '正在连接抖音获取真实视频流…',
-    author: Author(id: 'a1', name: 'Awe', place: '加载中', avatarColor: Color(0xFF2563EB)),
+    author: Author(
+      id: 'a1',
+      name: 'Awe',
+      place: '加载中',
+      avatarColor: Color(0xFF2563EB),
+    ),
     likesLabel: '0',
     collectsLabel: '0',
     sharesLabel: '0',

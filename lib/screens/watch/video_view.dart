@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:video_player/video_player.dart';
 import '../../app/models.dart';
 import '../../core/app_feed.dart';
+import '../../shared/glass_surface.dart';
 
 /// 1:1 复刻 Awe/Feed/FeedCell.swift + VideoView.swift：
 /// - 画面按 [mediaSize] 计算：比例不变、最多裁掉一成来铺满，不再全屏 cover 硬切掉顶部；
@@ -23,7 +24,6 @@ class AweVideoView extends StatefulWidget {
     required this.playbackSpeed,
     required this.isActive,
     this.preload = false,
-    this.pauseCapture = false,
     this.muted = false,
     this.seekVersion = 0,
     this.seekTarget,
@@ -39,9 +39,6 @@ class AweVideoView extends StatefulWidget {
 
   /// 下一张预加载：提前 initialize，不播放；离当前页超过一张即释放
   final bool preload;
-
-  /// 打开评论区 / 工具条 / 清晰度 / 轮盘等玻璃动画期间暂停背景板抓帧
-  final bool pauseCapture;
   final bool muted;
   final int seekVersion;
   final double? seekTarget;
@@ -67,15 +64,16 @@ class _AweVideoViewState extends State<AweVideoView>
   int _lastReportedMs = -1000;
   bool _endedFired = false;
 
-  /// 实时背景板：把正在播放的视频帧缩成约 48 个物理像素宽的小图，垫在真实视频层之下。
+  /// 实时背景板：把正在播放的视频帧缩成约 112 个物理像素宽的小图，垫在真实视频层之下。
   /// prism 的液态玻璃宿主无法直接采样 Android 视频纹理（TextureLayer），
   /// 通过这张每 80ms 更新的小图喂给它，玻璃就能实时折射/模糊视频里的颜色，
   /// 而不是抓一帧静态封面；真实画面仍由上方 60fps 的视频纹理负责，互不干扰。
+  /// 抓帧必须用 `toImageSync`：它在 GPU 侧直接光栅化并返回纹理图，不触发
+  /// GPU→CPU 回读；异步 `toImage` 每 33ms 读回一次会拖垮渲染管线（卡顿/发热/掉帧）。
   final GlobalKey _videoKey = GlobalKey();
   final ValueNotifier<ui.Image?> _plate = ValueNotifier<ui.Image?>(null);
   final List<ui.Image> _retiredFrames = <ui.Image>[];
   Timer? _plateTimer;
-  bool _grabbingPlate = false;
   static const Duration _plateInterval = Duration(milliseconds: 33);
 
   @override
@@ -218,7 +216,8 @@ class _AweVideoViewState extends State<AweVideoView>
     super.didUpdateWidget(oldWidget);
     updateKeepAlive();
 
-    final oldUrl = (oldWidget.videoUrlOverride != null &&
+    final oldUrl =
+        (oldWidget.videoUrlOverride != null &&
             oldWidget.videoUrlOverride!.isNotEmpty)
         ? oldWidget.videoUrlOverride
         : oldWidget.post.videoUrl;
@@ -238,7 +237,9 @@ class _AweVideoViewState extends State<AweVideoView>
     final becameInactive = oldWidget.isActive && !widget.isActive;
 
     if (becameActive) {
-      if (_controller == null || _failed || (_controller?.value.hasError ?? false)) {
+      if (_controller == null ||
+          _failed ||
+          (_controller?.value.hasError ?? false)) {
         unawaited(_disposeController());
         _initialized = false;
         _hasFirstFrame = false;
@@ -335,10 +336,10 @@ class _AweVideoViewState extends State<AweVideoView>
   }
 
   void _updatePlateTimer() {
-    final active = mounted &&
+    final active =
+        mounted &&
         widget.isActive &&
         widget.playing &&
-        !widget.pauseCapture &&
         _initialized &&
         !_failed;
     if (active) {
@@ -349,13 +350,11 @@ class _AweVideoViewState extends State<AweVideoView>
     }
   }
 
-  Future<void> _grabPlate() async {
+  void _grabPlate() {
     final ctrl = _controller;
-    if (_grabbingPlate ||
-        !mounted ||
+    if (!mounted ||
         !widget.isActive ||
         !widget.playing ||
-        widget.pauseCapture ||
         !_initialized ||
         _failed ||
         ctrl == null ||
@@ -367,27 +366,21 @@ class _AweVideoViewState extends State<AweVideoView>
     if (boundary is! RenderRepaintBoundary || !boundary.hasSize) return;
     final width = boundary.size.width;
     if (width <= 0) return;
-    final ratio = (48 / width).clamp(0.04, 0.35);
-    _grabbingPlate = true;
+    final ratio = (112 / width).clamp(0.06, 0.45);
+    final ui.Image frame;
     try {
-      // 使用异步 toImage 替代同步 toImageSync，避免在主线程阻塞等待 GPU 光栅化
-      final frame = await boundary.toImage(pixelRatio: ratio);
-      if (!mounted || !identical(_controller, ctrl)) {
-        frame.dispose();
-        return;
-      }
-      final old = _plate.value;
-      _plate.value = frame;
-      if (old != null) {
-        _retiredFrames.add(old);
-        while (_retiredFrames.length > 4) {
-          _retiredFrames.removeAt(0).dispose();
-        }
-      }
+      frame = boundary.toImageSync(pixelRatio: ratio);
     } catch (_) {
       // 单帧抓图失败直接跳过，不影响正常播放
-    } finally {
-      _grabbingPlate = false;
+      return;
+    }
+    final old = _plate.value;
+    _plate.value = frame;
+    if (old != null) {
+      _retiredFrames.add(old);
+      while (_retiredFrames.length > 4) {
+        _retiredFrames.removeAt(0).dispose();
+      }
     }
   }
 
@@ -460,7 +453,8 @@ class _AweVideoViewState extends State<AweVideoView>
   Widget build(BuildContext context) {
     super.build(context);
     final ctrl = _controller;
-    final ready = _initialized && ctrl != null && !_failed && ctrl.value.isInitialized;
+    final ready =
+        _initialized && ctrl != null && !_failed && ctrl.value.isInitialized;
     final vw = ready ? ctrl.value.size.width : 0.0;
     final vh = ready ? ctrl.value.size.height : 0.0;
     final aspect = (vw > 0 && vh > 0)
@@ -473,7 +467,9 @@ class _AweVideoViewState extends State<AweVideoView>
         final size = _mediaSize(aspect, box);
         // 上下留边时往上挪一点：上面留四成、下面留六成
         final roomy = box.height - size.height;
-        final midY = roomy > 40 ? size.height / 2 + roomy * 0.4 : box.height / 2;
+        final midY = roomy > 40
+            ? size.height / 2 + roomy * 0.4
+            : box.height / 2;
         final rect = Rect.fromLTWH(
           (box.width - size.width) / 2,
           midY - size.height / 2,
@@ -491,7 +487,10 @@ class _AweVideoViewState extends State<AweVideoView>
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    // 玻璃捕获源：小尺寸实时帧，位于真实视频层之下不可见
+                    // 1) 封面垫底：只在首帧解码前可见；不放进 _videoKey，否则会被
+                    //    prism 的捕获重放画在实时帧上面，玻璃就永远是静态封面。
+                    _CoverFallback(post: widget.post),
+                    // 2) 玻璃捕获源：小尺寸实时帧，位于真实视频层之下不可见
                     RepaintBoundary(
                       child: ValueListenableBuilder<ui.Image?>(
                         valueListenable: _plate,
@@ -505,18 +504,17 @@ class _AweVideoViewState extends State<AweVideoView>
                         },
                       ),
                     ),
+                    // 3) 真实视频层：_videoKey 边界里只放视频本身，toImageSync 抓到的
+                    //    才是正在播放的画面（TextureLayer 不被 prism 重放）。
                     RepaintBoundary(
                       key: _videoKey,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          // 始终在底层垫高清封面：首帧真正解码出来前绝不露出黑屏，就绪后柔和淡入
-                          _CoverFallback(post: widget.post),
-                          if (ready)
-                            AnimatedOpacity(
+                      child: ready
+                          ? AnimatedOpacity(
                               opacity: _hasFirstFrame ? 1.0 : 0.0,
                               duration: const Duration(milliseconds: 160),
-                              curve: Curves.easeOutCubic,
+                              curve: AweMotion.clampedSpringCurve(
+                                AweMotion.snappy,
+                              ),
                               child: FittedBox(
                                 fit: BoxFit.cover,
                                 clipBehavior: Clip.hardEdge,
@@ -527,9 +525,8 @@ class _AweVideoViewState extends State<AweVideoView>
                                   child: VideoPlayer(ctrl),
                                 ),
                               ),
-                            ),
-                        ],
-                      ),
+                            )
+                          : const SizedBox.expand(),
                     ),
                   ],
                 ),
@@ -542,8 +539,9 @@ class _AweVideoViewState extends State<AweVideoView>
   }
 }
 
-/// 画布外的底：封面缩到 64px 再放大，只剩柔和的颜色（等价 iOS AmbientView，
-/// 避免在 App 层引入 BackdropFilter / ImageFilter）。
+/// 画布外的底（对齐 Awe/Shared/Ambient.swift）：取封面极小的色块放大成柔和底色，
+/// 并把亮度/对比压低到适合白字与玻璃条——不是把某一帧/高清封面当背景照搬。
+/// 视频没有铺满屏幕时，四周就是这层统一、低饱和的柔色，而不是可辨认的画面。
 class _Ambient extends StatelessWidget {
   const _Ambient({required this.post});
 
@@ -552,34 +550,38 @@ class _Ambient extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cover = post.coverUrl;
+    const base = Color(0xFF161823);
+    if (cover == null || cover.isEmpty) {
+      return const ColoredBox(color: base);
+    }
+    // 8px 源图 + 中质量双线性放大：只留下大色块，细节/人物轮廓全部消失，比 24px 更柔更模糊
     return ColoredBox(
-      color: const Color(0xFF161823),
-      child: cover != null && cover.isNotEmpty
-          ? Stack(
-              fit: StackFit.expand,
-              children: [
-                Image.network(
-                  cover,
-                  fit: BoxFit.cover,
-                  headers: AppFeed.mediaHeaders,
-                  cacheWidth: 96,
-                  filterQuality: FilterQuality.medium,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                ),
-                // 深色压暗，文字/玻璃条在上面始终清楚，同时让画布边界自然消失
-                const ColoredBox(color: Color(0x3D000000)),
-              ],
-            )
-          : DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: post.gradient,
-                ),
-              ),
+      color: base,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColorFiltered(
+            colorFilter: const ColorFilter.matrix(<double>[
+              // 50% 原色 + 50% 亮度（进一步柔化降饱和，避免背景抢画面）
+              0.6063, 0.3576, 0.0361, 0, 0,
+              0.1063, 0.8576, 0.0361, 0, 0,
+              0.1063, 0.3576, 0.5361, 0, 0,
+              0, 0, 0, 1, 0,
+            ]),
+            child: Image.network(
+              cover,
+              fit: BoxFit.cover,
+              headers: AppFeed.mediaHeaders,
+              cacheWidth: 8,
+              filterQuality: FilterQuality.medium,
+              gaplessPlayback: true,
+              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
             ),
+          ),
+          // 压到与白字/玻璃条对比安全的亮度（iOS target ≈ 0.23）
+          const ColoredBox(color: Color(0x52000000)),
+        ],
+      ),
     );
   }
 }
@@ -607,12 +609,12 @@ class _CoverFallback extends StatelessWidget {
   }
 
   Widget _gradient() => DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: post.gradient,
-          ),
-        ),
-      );
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: post.gradient,
+      ),
+    ),
+  );
 }

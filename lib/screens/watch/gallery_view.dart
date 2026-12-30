@@ -20,6 +20,7 @@ class GalleryView extends StatefulWidget {
     this.jumpIndex,
     this.onPageChanged,
     this.onZoomChanged,
+    this.menuBuilder,
   });
 
   final List<List<Color>> slides;
@@ -28,6 +29,9 @@ class GalleryView extends StatefulWidget {
   final int? jumpIndex;
   final ValueChanged<int>? onPageChanged;
   final ValueChanged<bool>? onZoomChanged;
+
+  /// 长按菜单（保存 / 分享），传入当前页序号
+  final List<PopupMenuItem> Function(int index)? menuBuilder;
 
   @override
   State<GalleryView> createState() => _GalleryViewState();
@@ -38,8 +42,9 @@ class _GalleryViewState extends State<GalleryView> {
   int _index = 0;
   bool _zoomed = false;
 
-  int get _total =>
-      widget.imageUrls.isNotEmpty ? widget.imageUrls.length : widget.slides.length;
+  int get _total => widget.imageUrls.isNotEmpty
+      ? widget.imageUrls.length
+      : widget.slides.length;
 
   @override
   void didUpdateWidget(GalleryView oldWidget) {
@@ -124,8 +129,12 @@ class _GalleryViewState extends State<GalleryView> {
             widget.onPageChanged?.call(i);
           },
           itemBuilder: (context, i) {
-            if (!hasReal) return _fallbackSlide(i, total);
-            return _realSlide(i, total);
+            final slide = hasReal
+                ? _realSlide(i, total)
+                : _fallbackSlide(i, total);
+            final menu = widget.menuBuilder;
+            if (menu == null) return slide;
+            return ContextMenuRegion(menuBuilder: (_) => menu(i), child: slide);
           },
         ),
         Positioned(
@@ -138,7 +147,10 @@ class _GalleryViewState extends State<GalleryView> {
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -213,7 +225,10 @@ class _ZoomableImageState extends State<_ZoomableImage>
 
   void _animateTo(Matrix4 target, bool zoomed) {
     _matrixAnim = Matrix4Tween(begin: _tx.value, end: target).animate(
-      CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic),
+      CurvedAnimation(
+        parent: _anim,
+        curve: AweMotion.springCurve(AweMotion.snappy),
+      ),
     );
     _anim.forward(from: 0);
     _zoomed = zoomed;
@@ -226,10 +241,16 @@ class _ZoomableImageState extends State<_ZoomableImage>
       return;
     }
     final size = context.size;
-    final focus = _doubleTapPos ?? Offset(size?.width ?? 0, size?.height ?? 0) / 2;
+    final focus =
+        _doubleTapPos ?? Offset(size?.width ?? 0, size?.height ?? 0) / 2;
     const scale = 2.4;
     final m = Matrix4.identity()
-      ..translateByDouble(-focus.dx * (scale - 1), -focus.dy * (scale - 1), 0, 1)
+      ..translateByDouble(
+        -focus.dx * (scale - 1),
+        -focus.dy * (scale - 1),
+        0,
+        1,
+      )
       ..scaleByDouble(scale, scale, 1, 1);
     _animateTo(m, true);
     HapticFeedback.selectionClick();

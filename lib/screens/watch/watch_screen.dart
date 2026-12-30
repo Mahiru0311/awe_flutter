@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../app/models.dart';
 import '../../app/router.dart';
+import '../../core/native_bridge.dart';
 import '../../shared/awe_glyphs.dart';
 import '../../shared/glass_surface.dart';
 import '../../shared/poke_gesture.dart';
@@ -28,7 +29,7 @@ import 'video_wheel.dart';
 /// - 四条主流各自独立的作品列表（router.posts 当前流），左右划换流，上下划换作品
 /// - 单击优先级路由：工具条 > 写弹幕 > 评论面板 > 清屏 > 直播入口 > 暂停/播放
 /// - 长按：左右 30% 倍速区，中间 40% 轮盘（清晰度/听抖音/保存/不感兴趣）
-/// - 双指：张开进清屏，清屏内捏合/缩放 + 单指平移，捏合回 1× 后退出清屏
+/// - 双指：张开进清屏并回弹到 1×；清屏内再次张开才放大固定，捏合回 1× 退出清屏
 /// - 全局液态玻璃全部走 prism_ui（LiquidGlass / LiquidGlassFade / LiquidGlassGroup / AweMotion）
 class WatchScreen extends StatefulWidget {
   const WatchScreen({
@@ -40,6 +41,7 @@ class WatchScreen extends StatefulWidget {
 
   final int initialIndex;
   final bool isMain;
+
   /// 从搜索/作者页/卡片墙打开时携带的独立作品列表（不写回 router 当前流）
   final List<Post>? overridePosts;
 
@@ -48,9 +50,10 @@ class WatchScreen extends StatefulWidget {
 }
 
 class _WatchScreenState extends State<WatchScreen>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
-  late final PageController _pageController =
-      PageController(initialPage: widget.initialIndex);
+    with WidgetsBindingObserver, TickerProviderStateMixin {
+  late final PageController _pageController = PageController(
+    initialPage: widget.initialIndex,
+  );
   final PokeHeartsController _hearts = PokeHeartsController();
   late int _currentIndex = widget.initialIndex;
   late int _reportedIndex = widget.initialIndex;
@@ -59,9 +62,17 @@ class _WatchScreenState extends State<WatchScreen>
   bool _muted = false;
   bool _clean = false;
   bool _zoomed = false;
+
   /// 清屏缩放/平移只通知画布局部 Transform，不重建整个播放页（避免缩放/拖动时掉帧、卡顿）
   final ValueNotifier<({double scale, Offset offset})> _zoomState =
       ValueNotifier((scale: 1.0, offset: Offset.zero));
+  // 清屏缩放/还原的弹簧过渡（对齐 iOS shrink: spring(0.36, bounce 0.14)）
+  AnimationController? _zoomAnim;
+  double _zoomFromScale = 1.0;
+  double _zoomToScale = 1.0;
+  Offset _zoomFromOffset = Offset.zero;
+  Offset _zoomToOffset = Offset.zero;
+  Curve _zoomCurve = Curves.easeOutCubic;
   bool _backgrounded = false;
   bool _routeVisible = true;
   bool _readsAll = false;
@@ -75,6 +86,10 @@ class _WatchScreenState extends State<WatchScreen>
   bool _danmakuOn = true;
   int _danmakuLanes = 4;
   DanmakuColorMode _danmakuColorMode = DanmakuColorMode.solid;
+  double _danmakuFontSize = 17;
+  double _danmakuOpacity = 0.95;
+  double _danmakuVertical = 0;
+  int _danmakuSolidColor = 0xFFFFFF;
   bool _writes = false;
   final Map<String, List<DanmakuItem>> _danmakuCache = {};
   final Set<String> _danmakuLoading = {};
@@ -91,11 +106,17 @@ class _WatchScreenState extends State<WatchScreen>
     duration: const Duration(milliseconds: 360),
   );
   Timer? _clockTimer;
-  Timer? _theaterHideTimer;
   final Map<int, Offset> _activePointers = {};
+  final Map<int, Offset> _pinchBases = {};
   double? _pinchStartDist;
+  Offset? _pinchStartMid;
+  Duration _pinchStartTime = Duration.zero;
   double _pinchStartScale = 1.0;
   bool _pinchTriggered = false;
+
+  /// 本次触摸从双指开始过（或出现过双指）：锁住横向换流 / 纵向翻页，
+  /// 直到所有手指抬起，避免双指清屏时被带成左右滑换流。
+  bool _multiGesture = false;
   bool _showsPanel = false;
   bool _toolsOpen = false;
   int _toolsCloseSignal = 0;
@@ -112,11 +133,6 @@ class _WatchScreenState extends State<WatchScreen>
   bool _qualityOpen = false;
   final Map<String, VideoQuality> _qualityChoice = {};
 
-  // 横屏全屏（theater）：只由用户手动进入、手动退出（退出按钮 / 系统返回键），
-  // 不再根据窗口尺寸或重力传感器自动进入/退出，避免慢速旋转时被误判而互相打架。
-  bool _theater = false;
-  bool _theaterBar = true;
-
   @override
   void initState() {
     super.initState();
@@ -125,17 +141,29 @@ class _WatchScreenState extends State<WatchScreen>
     final router = RouterScope.of(context, listen: false);
     _danmakuOn = router.danmakuOn;
     _danmakuLanes = router.danmakuLanes;
+    _danmakuColorMode = danmakuColorModeFromName(router.danmakuColorMode);
+    _danmakuFontSize = router.danmakuFontSize;
+    _danmakuOpacity = router.danmakuOpacity;
+    _danmakuVertical = router.danmakuVertical;
+    _danmakuSolidColor = router.danmakuSolidColor;
     if (widget.overridePosts == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final r = RouterScope.of(context, listen: false);
         r.ensureStreamLoaded(r.stream);
         _ensureDanmaku(_currentPost(r));
-        _syncOrientationAllowance();
+        // 初始这条也要上报，否则未翻页就返回首页时胶囊会停在旧作品上
+        final list = _sourcePosts(r);
+        if (list.isNotEmpty) {
+          final idx = _currentIndex.clamp(0, list.length - 1);
+          r.setResumeIndex(idx, stream: r.stream, postId: list[idx].id);
+        }
       });
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _ensureDanmaku(_currentPost(RouterScope.of(context, listen: false)));
+        if (mounted) {
+          _ensureDanmaku(_currentPost(RouterScope.of(context, listen: false)));
+        }
       });
     }
     if (widget.isMain) _maybeShowGuide();
@@ -149,7 +177,8 @@ class _WatchScreenState extends State<WatchScreen>
       if (post.isLive || post.isGallery || post.durationSeconds <= 0) return;
       if (post.videoUrl != null && post.videoUrl!.isNotEmpty) return;
       final effective = _boost ?? _rate;
-      var next = _progressState.value.progress +
+      var next =
+          _progressState.value.progress +
           (0.25 * effective) / post.durationSeconds;
       if (next >= 1.0) {
         next = 0.0;
@@ -157,8 +186,7 @@ class _WatchScreenState extends State<WatchScreen>
           _goToNextPage();
         }
       }
-      _progressState.value =
-          (progress: next, duration: post.durationSeconds);
+      _progressState.value = (progress: next, duration: post.durationSeconds);
     });
   }
 
@@ -206,7 +234,7 @@ class _WatchScreenState extends State<WatchScreen>
           child: const Text(
             '· 单指上下滑：切换作品\n'
             '· 左右滑动画面：切换频道（推荐 / 关注 / 同城）\n'
-            '· 双指张开：进入清屏模式；清屏内可再缩放/拖拽平移\n'
+            '· 双指张开：进入清屏（页面回弹到 1×）；清屏内再次张开可放大固定、拖拽平移\n'
             '· 上滑底部玻璃条或底部任意区域：展开评论区（可继续上拉放大）\n'
             '· 长按左右两侧：倍速播放（左右滑换挡 / 下滑锁定）\n'
             '· 长按中间：呼出轮盘（清晰度 / 听抖音 / 保存 / 不感兴趣）',
@@ -219,133 +247,61 @@ class _WatchScreenState extends State<WatchScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // inactive 只是瞬时失去焦点（旋转、沉浸式过渡、通知栏下拉等），并不代表切到后台；
-    // 只有 paused / hidden / detached 才停播并退出横屏，否则进入横屏的瞬间就会被误判退出。
-    final backgrounded = state == AppLifecycleState.paused ||
+    // inactive 只是瞬时失去焦点（通知栏下拉等），并不代表切到后台；
+    // 只有 paused / hidden / detached 才停播。
+    final backgrounded =
+        state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached;
     if (backgrounded != _backgrounded && mounted) {
-      if (backgrounded) {
-        _cancelWheel();
-        if (_theater) _leaveTheater();
-      }
+      if (backgrounded) _cancelWheel();
       setState(() => _backgrounded = backgrounded);
     }
   }
-
-  bool _isWideVideo(Post p) => !p.isGallery && !p.isLive && p.aspect > 1.05;
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
-    _theaterHideTimer?.cancel();
     _hearts.dispose();
     _progressState.dispose();
     _streamCtrl.dispose();
+    _zoomAnim?.dispose();
     _zoomState.dispose();
     _panelPull.dispose();
     _pageController.removeListener(_onPageScroll);
     _pageController.dispose();
-    // 恢复竖屏与系统栏，避免残留横屏
-    SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
-  }
-
-  // ===== 横屏全屏 theater =====
-
-  void _enterTheater() {
-    if (_theater) return;
-    _theaterHideTimer?.cancel();
-    setState(() {
-      _theater = true;
-      _theaterBar = true;
-      _clean = false;
-      _zoomed = false;
-      _zoomState.value = (scale: 1.0, offset: Offset.zero);
-      _showsPanel = false;
-      _panelPull.value = 0;
-      _bottomDragAccum = 0;
-      _toolsOpen = false;
-      _writes = false;
-      _readsAll = false;
-    });
-    SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _revealTheaterBar();
-  }
-
-  void _revealTheaterBar() {
-    _theaterHideTimer?.cancel();
-    if (!_theater) return;
-    if (!_theaterBar) setState(() => _theaterBar = true);
-    _theaterHideTimer = Timer(const Duration(milliseconds: 3500), () {
-      if (mounted && _theater) setState(() => _theaterBar = false);
-    });
-  }
-
-  void _toggleTheaterBar() {
-    if (_theaterBar) {
-      _theaterHideTimer?.cancel();
-      setState(() => _theaterBar = false);
-    } else {
-      _revealTheaterBar();
-    }
-  }
-
-  void _leaveTheater() {
-    if (!_theater) return;
-    _theaterHideTimer?.cancel();
-    _exitTheaterState();
-    // 明确锁回竖屏：系统完成旋转后仍保持竖屏，不会因为设备横握/传感器跳回横屏
-    SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  }
-
-  void _exitTheaterState() {
-    _theaterHideTimer?.cancel();
-    if (!mounted) return;
-    setState(() {
-      _theater = false;
-      _theaterBar = true;
-    });
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  }
-
-  /// 非横屏全屏状态一律锁竖屏（横屏全屏只能由用户主动点击进入并手动退出）。
-  void _syncOrientationAllowance() {
-    if (_theater) return;
-    SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
   }
 
   // ===== 弹幕数据 =====
 
   void _ensureDanmaku(Post post) {
     if (!post.isReal || post.isGallery || post.isLive) return;
-    if (_danmakuCache.containsKey(post.id) || _danmakuLoading.contains(post.id)) {
+    if (_danmakuCache.containsKey(post.id) ||
+        _danmakuLoading.contains(post.id)) {
       return;
     }
     _danmakuLoading.add(post.id);
     final bridge = RouterScope.of(context, listen: false).bridge;
     final id = post.id;
     final dur = post.durationSeconds > 0 ? post.durationSeconds * 1000 : 60000;
-    bridge.fetchDanmaku(id, durationMs: dur).then((raw) {
-      if (!mounted) return;
-      _danmakuLoading.remove(id);
-      setState(() {
-        _danmakuCache[id] = raw
-            .map((e) => (id: e.id, text: e.text, offsetSec: e.offsetSec))
-            .toList();
-      });
-    }).catchError((_) {
-      if (!mounted) return;
-      _danmakuLoading.remove(id);
-      _danmakuCache[id] = const [];
-    });
+    bridge
+        .fetchDanmaku(id, durationMs: dur)
+        .then((raw) {
+          if (!mounted) return;
+          _danmakuLoading.remove(id);
+          setState(() {
+            _danmakuCache[id] = raw
+                .map((e) => (id: e.id, text: e.text, offsetSec: e.offsetSec))
+                .toList();
+          });
+        })
+        .catchError((_) {
+          if (!mounted) return;
+          _danmakuLoading.remove(id);
+          _danmakuCache[id] = const [];
+        });
   }
 
   Future<void> _sendDanmaku(Post post, String text) async {
@@ -362,10 +318,11 @@ class _WatchScreenState extends State<WatchScreen>
     try {
       final res = await router.bridge.postDanmaku(
         post.id,
-        offsetMs: (_progressState.value.progress *
-                (post.durationSeconds > 0 ? post.durationSeconds : 60) *
-                1000)
-            .round(),
+        offsetMs:
+            (_progressState.value.progress *
+                    (post.durationSeconds > 0 ? post.durationSeconds : 60) *
+                    1000)
+                .round(),
         text: text,
       );
       if (!mounted) return;
@@ -399,6 +356,7 @@ class _WatchScreenState extends State<WatchScreen>
       _writes = true;
       _clean = false;
       _zoomed = false;
+      _cancelZoomAnim();
       _zoomState.value = (scale: 1.0, offset: Offset.zero);
     });
   }
@@ -408,7 +366,9 @@ class _WatchScreenState extends State<WatchScreen>
   void _switchStream(int delta) {
     if (widget.overridePosts != null) return;
     final router = RouterScope.of(context, listen: false);
-    final shown = router.shownStreams.where((s) => s != StreamKind.live).toList();
+    final shown = router.shownStreams
+        .where((s) => s != StreamKind.live)
+        .toList();
     if (shown.length <= 1) return;
     final curIdx = shown.indexOf(router.stream);
     final base = curIdx < 0 ? 0 : curIdx;
@@ -460,7 +420,7 @@ class _WatchScreenState extends State<WatchScreen>
   }
 
   void _openCommentPanel() {
-    if (_showsPanel || _clean || _writes || _theater) return;
+    if (_showsPanel || _clean || _writes) return;
     HapticFeedback.lightImpact();
     setState(() {
       _showsPanel = true;
@@ -490,7 +450,6 @@ class _WatchScreenState extends State<WatchScreen>
       final router = RouterScope.of(context, listen: false);
       router.ensureStreamLoaded(next);
       _ensureDanmaku(_currentPost(router));
-      _syncOrientationAllowance();
       if (_streamDir != 0) {
         _streamCtrl.forward(from: 0.0);
       }
@@ -520,16 +479,6 @@ class _WatchScreenState extends State<WatchScreen>
   // ===== 手势 =====
 
   void _handleSingleTap(Post post) {
-    final router = RouterScope.of(context, listen: false);
-    if (_theater) {
-      if (!_playing) {
-        setState(() => _playing = true);
-        _revealTheaterBar();
-      } else {
-        _toggleTheaterBar();
-      }
-      return;
-    }
     if (_toolsOpen) {
       setState(() {
         _toolsOpen = false;
@@ -549,14 +498,25 @@ class _WatchScreenState extends State<WatchScreen>
     }
     if (_clean) return;
     if (post.isLive) {
-      router.open(AppRoute.live);
+      _openLive(post);
       return;
     }
     setState(() => _playing = !_playing);
   }
 
+  /// 打开真实直播间：推荐卡片自带 webRid 时直接进这间，否则进直播推荐列表
+  void _openLive(Post post) {
+    final router = RouterScope.of(context, listen: false);
+    final room = post.liveRoom;
+    if (room != null && room.webRid.isNotEmpty) {
+      router.open(AppRoute.liveRoom(room, rooms: [room]));
+    } else {
+      router.open(AppRoute.live);
+    }
+  }
+
   bool _allowPoke() {
-    if (_clean || _showsPanel || _writes || _theater) return false;
+    if (_clean || _showsPanel || _writes) return false;
     final router = RouterScope.of(context, listen: false);
     if (!router.isLoggedIn) {
       router.showNotice('请先登录抖音');
@@ -583,7 +543,9 @@ class _WatchScreenState extends State<WatchScreen>
       WheelPetal(
         icon: AweGlyphs.sparklesTv,
         title: '清晰度',
-        value: currentQ?.title ?? (router.clarityPref == 'auto' ? '自动' : router.clarityPref),
+        value:
+            currentQ?.title ??
+            (router.clarityPref == 'auto' ? '自动' : router.clarityPref),
         run: () {},
       ),
       WheelPetal(
@@ -604,14 +566,58 @@ class _WatchScreenState extends State<WatchScreen>
     ];
   }
 
+  void _sharePost(Post post) {
+    final router = RouterScope.of(context, listen: false);
+    final link = 'https://www.douyin.com/video/${post.id}';
+    final text = post.words.isEmpty ? '分享一条抖音作品 $link' : '${post.words} $link';
+    HapticFeedback.selectionClick();
+    () async {
+      final ok = await NativeBridge.shareText(text);
+      if (!mounted || ok) return;
+      router.showNotice('没有可用的分享应用');
+    }();
+  }
+
   void _savePost(Post post) {
-    RouterScope.of(context, listen: false).showNotice('保存到相册暂未接入系统相册权限');
+    final router = RouterScope.of(context, listen: false);
+    if (!post.isReal) {
+      router.showNotice('请等待真实作品加载完成');
+      return;
+    }
+    if (post.isLive) {
+      router.showNotice('直播间暂不支持保存');
+      return;
+    }
+    router.showNotice(post.isGallery ? '正在保存图集到相册…' : '正在保存视频到相册…');
+    () async {
+      try {
+        final videoUrl = post.isGallery ? null : _effectiveQuality(post)?.url;
+        final saved = await NativeBridge.savePostToGallery(
+          post,
+          videoUrl: videoUrl,
+        );
+        if (!mounted) return;
+        if (saved <= 0) {
+          router.showNotice('保存失败');
+        } else if (post.isGallery) {
+          router.showNotice('已保存 $saved 张图片到相册');
+        } else {
+          router.showNotice('已保存到相册');
+        }
+      } catch (e) {
+        if (!mounted) return;
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        router.showNotice('保存失败：$msg');
+      }
+    }();
   }
 
   void _wheelBegan(Offset p) {
     final router = RouterScope.of(context, listen: false);
     final post = _currentPost(router);
-    if (_clean || _showsPanel || _writes || post.isGallery || post.isLive) return;
+    if (_clean || _showsPanel || _writes || post.isGallery || post.isLive) {
+      return;
+    }
     final size = MediaQuery.sizeOf(context);
     const edge = VideoWheel.radius + 70;
     setState(() {
@@ -716,7 +722,6 @@ class _WatchScreenState extends State<WatchScreen>
       !_clean &&
       !_showsPanel &&
       !_writes &&
-      !_theater &&
       _wheelCenter == null &&
       !_qualityOpen &&
       _boost == null;
@@ -732,20 +737,15 @@ class _WatchScreenState extends State<WatchScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (!routeVisible) {
-          // 被设置 / 搜索 / 首页 / 听抖音等页面盖住：立即停播并锁回竖屏
-          if (_theater) _leaveTheater();
+          // 被设置 / 搜索 / 首页 / 听抖音等页面盖住：收起临时浮层
           _cancelWheel();
-          SystemChrome.setPreferredOrientations(const [
-            DeviceOrientation.portraitUp,
-          ]);
-        } else {
-          _syncOrientationAllowance();
         }
       });
     }
     final raw = _sourcePosts(router);
-    final StreamFeed? feed =
-        widget.overridePosts == null ? router.feedOf(router.stream) : null;
+    final StreamFeed? feed = widget.overridePosts == null
+        ? router.feedOf(router.stream)
+        : null;
     if (_lastStream != router.stream && widget.overridePosts == null) {
       final prev = _lastStream;
       _lastStream = router.stream;
@@ -761,6 +761,21 @@ class _WatchScreenState extends State<WatchScreen>
     }
     if (_danmakuLanes != router.danmakuLanes) {
       _danmakuLanes = router.danmakuLanes;
+    }
+    if (_danmakuFontSize != router.danmakuFontSize) {
+      _danmakuFontSize = router.danmakuFontSize;
+    }
+    if (_danmakuOpacity != router.danmakuOpacity) {
+      _danmakuOpacity = router.danmakuOpacity;
+    }
+    if (_danmakuVertical != router.danmakuVertical) {
+      _danmakuVertical = router.danmakuVertical;
+    }
+    if (_danmakuSolidColor != router.danmakuSolidColor) {
+      _danmakuSolidColor = router.danmakuSolidColor;
+    }
+    if (_danmakuColorMode.name != router.danmakuColorMode) {
+      _danmakuColorMode = danmakuColorModeFromName(router.danmakuColorMode);
     }
 
     final loadingPlaceholder = raw.isEmpty && (feed?.loading ?? false);
@@ -810,7 +825,9 @@ class _WatchScreenState extends State<WatchScreen>
       }),
       playing: _playing,
       liked: router.isLiked(post),
-      clean: _theater ? false : _clean,
+      clean: _clean,
+      // 清屏内放大是临时预览（松手即弹簧回 1×），不再常驻放大态/还原按钮
+      zoomed: false,
       boost: _boost,
       rate: _rate,
       locksSpeed: _locksSpeed,
@@ -828,21 +845,17 @@ class _WatchScreenState extends State<WatchScreen>
           _seekVersion++;
         });
       },
-      onOpenPanel: _theater ? _toggleTheaterBar : _openCommentPanel,
-      onExitClean: () => setState(() {
-        _clean = false;
-        _zoomed = false;
-        _zoomState.value = (scale: 1.0, offset: Offset.zero);
-      }),
+      onExitClean: _exitClean,
+      onRestoreZoom: _restoreZoom,
       onResetRate: () => setState(() => _rate = 1.0),
       onAuthorTap: () => router.open(AppRoute.authorPage(post.author)),
     );
 
     return PopScope(
-      canPop: !_showsPanel &&
+      canPop:
+          !_showsPanel &&
           !_clean &&
           !_writes &&
-          !_theater &&
           !_toolsOpen &&
           _wheelCenter == null &&
           !_qualityOpen,
@@ -857,8 +870,6 @@ class _WatchScreenState extends State<WatchScreen>
             _toolsOpen = false;
             _toolsCloseSignal++;
           });
-        } else if (_theater) {
-          _leaveTheater();
         } else if (_showsPanel) {
           _panelPull.value = 0;
           _bottomDragAccum = 0;
@@ -866,11 +877,7 @@ class _WatchScreenState extends State<WatchScreen>
         } else if (_writes) {
           setState(() => _writes = false);
         } else if (_clean) {
-          setState(() {
-            _clean = false;
-            _zoomed = false;
-            _zoomState.value = (scale: 1.0, offset: Offset.zero);
-          });
+          _exitClean();
         }
       },
       child: Theme(
@@ -878,14 +885,15 @@ class _WatchScreenState extends State<WatchScreen>
         child: Surface(
           color: AweColors.pageDark,
           child: Stack(
-              children: [
-                // 1) 视频画布 + 非阻塞狂戳点赞 + 长按倍速/轮盘
-                Positioned.fill(
-                  child: AnimatedBuilder(
-                    animation: _streamCtrl,
-                    child: RepaintBoundary(
-                      child: SpeedHoldDetector(
-                      enabled: !post.isLive &&
+            children: [
+              // 1) 视频画布 + 非阻塞狂戳点赞 + 长按倍速/轮盘
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: _streamCtrl,
+                  child: RepaintBoundary(
+                    child: SpeedHoldDetector(
+                      enabled:
+                          !post.isLive &&
                           !post.isGallery &&
                           !_clean &&
                           !_showsPanel &&
@@ -912,6 +920,13 @@ class _WatchScreenState extends State<WatchScreen>
                             behavior: HitTestBehavior.translucent,
                             onHorizontalDragStart: _canSwipeStream(post)
                                 ? (_) {
+                                    // 双指手势期间（或本次触摸出现过多指）不参与换流，
+                                    // 防止双指清屏时被识别成左右滑。
+                                    if (_multiGesture ||
+                                        _activePointers.length > 1) {
+                                      _hDragAccum = 0;
+                                      return;
+                                    }
                                     _hDragAccum = 0;
                                     if (!_channelSwiping) {
                                       setState(() => _channelSwiping = true);
@@ -920,7 +935,11 @@ class _WatchScreenState extends State<WatchScreen>
                                 : null,
                             onHorizontalDragUpdate: _canSwipeStream(post)
                                 ? (d) {
-                                    if (_activePointers.length >= 2) return;
+                                    if (_multiGesture ||
+                                        _activePointers.length > 1) {
+                                      _hDragAccum = 0;
+                                      return;
+                                    }
                                     _hDragAccum += d.primaryDelta ?? 0;
                                   }
                                 : null,
@@ -930,6 +949,13 @@ class _WatchScreenState extends State<WatchScreen>
                                     final dx = _hDragAccum;
                                     _hDragAccum = 0;
                                     if (!mounted) return;
+                                    if (_multiGesture ||
+                                        _activePointers.length > 1) {
+                                      if (_channelSwiping) {
+                                        setState(() => _channelSwiping = false);
+                                      }
+                                      return;
+                                    }
                                     if (_channelSwiping) {
                                       setState(() => _channelSwiping = false);
                                     }
@@ -951,7 +977,8 @@ class _WatchScreenState extends State<WatchScreen>
                               scrollDirection: Axis.vertical,
                               allowImplicitScrolling: true,
                               // 对齐 WatchScreen.swift：清屏 / 面板 / 倍速 / 双指 / 写弹幕时锁定上下翻页
-                              physics: (_clean ||
+                              physics:
+                                  (_clean ||
                                       _showsPanel ||
                                       _writes ||
                                       _toolsOpen ||
@@ -973,13 +1000,20 @@ class _WatchScreenState extends State<WatchScreen>
                                 _readsAll = false;
                                 _clean = false;
                                 _zoomed = false;
-                                _zoomState.value = (scale: 1.0, offset: Offset.zero);
+                                _cancelZoomAnim();
+                                _zoomState.value = (
+                                  scale: 1.0,
+                                  offset: Offset.zero,
+                                );
                                 setState(() {
                                   _currentIndex = idx;
                                   _reportedIndex = idx;
                                   _galleryIndex = 0;
                                   _galleryJumpIndex = null;
-                                  _progressState.value = (progress: 0.0, duration: 0);
+                                  _progressState.value = (
+                                    progress: 0.0,
+                                    duration: 0,
+                                  );
                                   _playing = true;
                                 });
                                 if (widget.overridePosts == null) {
@@ -990,10 +1024,6 @@ class _WatchScreenState extends State<WatchScreen>
                                   );
                                 }
                                 _ensureDanmaku(nextPost);
-                                _syncOrientationAllowance();
-                                if (_theater && !_isWideVideo(nextPost)) {
-                                  _leaveTheater();
-                                }
                                 if (widget.overridePosts == null &&
                                     idx >= posts.length - 3) {
                                   router.loadMoreFeed();
@@ -1005,37 +1035,38 @@ class _WatchScreenState extends State<WatchScreen>
                                 final itemQuality = isCurrent ? quality : null;
                                 return _VideoCanvas(
                                   post: item,
-                                  playing: _playing &&
+                                  playing:
+                                      _playing &&
                                       isCurrent &&
                                       !_backgrounded &&
                                       routeVisible,
                                   isActive: isCurrent,
                                   playbackSpeed: _boost ?? _rate,
                                   muted: _muted,
-                                  videoUrlOverride:
-                                      itemQuality?.url,
-                                  preload: idx == cur + 1,
-                                  pauseCapture: router.glassQuality == null ||
-                                      _clean ||
-                                      _showsPanel ||
-                                      _toolsOpen ||
-                                      _qualityOpen ||
-                                      _wheelCenter != null,
-                                  galleryJumpVersion:
-                                      isCurrent ? _galleryJumpVersion : 0,
-                                  galleryJumpIndex:
-                                      isCurrent ? _galleryJumpIndex : null,
+                                  videoUrlOverride: itemQuality?.url,
+                                  // 前后相邻页都预热（参考 flutter_video_feed 的 3 路控制器缓存）：
+                                  // 回滑上一页时播放器已就绪，不再现建 ExoPlayer 造成卡顿。
+                                  preload: idx == cur + 1 || idx == cur - 1,
+                                  galleryJumpVersion: isCurrent
+                                      ? _galleryJumpVersion
+                                      : 0,
+                                  galleryJumpIndex: isCurrent
+                                      ? _galleryJumpIndex
+                                      : null,
                                   seekVersion: isCurrent ? _seekVersion : 0,
                                   seekTarget: isCurrent ? _seekTarget : null,
-                                  clean: _clean && isCurrent,
                                   zoom: _zoomState,
                                   onProgress: (p, dur) {
                                     if (!mounted || idx != cur) return;
-                                    _progressState.value = (progress: p, duration: dur);
+                                    _progressState.value = (
+                                      progress: p,
+                                      duration: dur,
+                                    );
                                   },
                                   onEnded: () {
                                     if (!mounted || idx != cur) return;
-                                    if (router.autoPlayNext && cur + 1 < posts.length) {
+                                    if (router.autoPlayNext &&
+                                        cur + 1 < posts.length) {
                                       _goToNextPage();
                                     }
                                   },
@@ -1047,6 +1078,8 @@ class _WatchScreenState extends State<WatchScreen>
                                   onGalleryZoomChanged: (z) {
                                     // 图集放大状态由 GalleryView 内部管理
                                   },
+                                  onSave: () => _savePost(item),
+                                  onShare: () => _sharePost(item),
                                 );
                               },
                             ),
@@ -1055,364 +1088,390 @@ class _WatchScreenState extends State<WatchScreen>
                       ),
                     ),
                   ),
-                    builder: (context, child) {
-                      final t = AweMotion.springCurve(
-                        AweMotion.travel,
-                        seconds: 0.36,
-                      ).transform(_streamCtrl.value).clamp(0.0, 1.0);
-                      if (_streamDir == 0 || t >= 0.999) return child!;
-                      final w = MediaQuery.sizeOf(context).width;
-                      return Transform.translate(
-                        offset: Offset(w * 0.16 * (1 - t) * _streamDir, 0),
-                        child: child,
-                      );
+                  builder: (context, child) {
+                    final t = AweMotion.springCurve(
+                      AweMotion.travel,
+                      seconds: 0.36,
+                    ).transform(_streamCtrl.value).clamp(0.0, 1.0);
+                    if (_streamDir == 0 || t >= 0.999) return child!;
+                    final w = MediaQuery.sizeOf(context).width;
+                    return Transform.translate(
+                      offset: Offset(w * 0.16 * (1 - t) * _streamDir, 0),
+                      child: child,
+                    );
+                  },
+                ),
+              ),
+
+              // 弹幕渲染层
+              if (!post.isGallery && !post.isLive)
+                Positioned.fill(
+                  child:
+                      ValueListenableBuilder<({double progress, int duration})>(
+                        valueListenable: _progressState,
+                        builder: (context, ps, _) {
+                          final totalSec =
+                              (ps.duration > 0
+                                      ? ps.duration
+                                      : post.durationSeconds)
+                                  .toDouble();
+                          return DanmakuLayer(
+                            items: danmakuItems,
+                            lanes: _danmakuLanes,
+                            colorMode: _danmakuColorMode,
+                            fontSize: _danmakuFontSize,
+                            opacity: _danmakuOpacity,
+                            vertical: _danmakuVertical,
+                            solidColor: Color(0xFF000000 | _danmakuSolidColor),
+                            enabled: _danmakuOn && !_writes && !_showsPanel,
+                            playing:
+                                _playing &&
+                                !_backgrounded &&
+                                routeVisible &&
+                                !_showsPanel &&
+                                !_writes,
+                            positionSec: totalSec > 0
+                                ? ps.progress * totalSec
+                                : 0,
+                            speed: _boost ?? _rate,
+                            topInset: topPad,
+                            bottomInset: bottomPad,
+                          );
+                        },
+                      ),
+                ),
+
+              // 飘心渲染层（IgnorePointer + RepaintBoundary）
+              Positioned.fill(child: HeartLayer(controller: _hearts)),
+
+              // 2) 顶部悬浮：进出清屏 / 面板时走 prism 同款玻璃弹簧显隐，
+              //    不再一帧硬切（搜索钮从 1.2 缩回 1 淡入，频道栏横向锚定）
+              Positioned(
+                top: topPad + 4,
+                right: 14,
+                child: AweGlassReveal(
+                  visible:
+                      !post.isGallery &&
+                      !post.isLive &&
+                      !_clean &&
+                      !_showsPanel &&
+                      !_writes,
+                  scaleFrom: 1.2,
+                  child: AweGlassCircleButton(
+                    glyph: AweGlyphs.search,
+                    size: 40,
+                    iconSize: 17,
+                    onTap: () => router.open(AppRoute.search),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: topPad + 4,
+                left: 14,
+                child: AweGlassReveal(
+                  visible: widget.isMain && !_clean && !_showsPanel && !_writes,
+                  scaleFrom: 1.08,
+                  alignment: Alignment.centerLeft,
+                  child: ChannelBar(
+                    swiping: _channelSwiping,
+                    expandSignal: _streamExpandSignal,
+                    onCityTap: () => _pickCity(router),
+                  ),
+                ),
+              ),
+
+              // 3) 工具条打开时的点击外部收起遮罩
+              if (_toolsOpen && !_clean && !_showsPanel)
+                Positioned.fill(
+                  child: PressRegion(
+                    onTap: () {
+                      setState(() {
+                        _toolsOpen = false;
+                        _toolsCloseSignal++;
+                      });
                     },
+                    child: const SizedBox.expand(),
                   ),
                 ),
 
-                // 弹幕渲染层
-                if (!post.isGallery && !post.isLive)
-                  Positioned.fill(
-                    child: ValueListenableBuilder<({double progress, int duration})>(
-                      valueListenable: _progressState,
-                      builder: (context, ps, _) {
-                        final totalSec = (ps.duration > 0 ? ps.duration : post.durationSeconds)
-                            .toDouble();
-                        return DanmakuLayer(
-                          items: danmakuItems,
-                          lanes: _danmakuLanes,
-                          colorMode: _danmakuColorMode,
-                          enabled: _danmakuOn && !_writes && !_showsPanel,
-                          playing: _playing &&
-                              !_backgrounded &&
-                              routeVisible &&
-                              !_showsPanel &&
-                              !_writes,
-                          positionSec: totalSec > 0 ? ps.progress * totalSec : 0,
-                          speed: _boost ?? _rate,
-                          topInset: topPad,
-                          bottomInset: bottomPad,
-                        );
+              // 4) 右下角拇指热区 50×104 竖排液态玻璃胶囊（CornerButtons + ToolStrip）
+              //    常驻挂载，仅切 visible：进入清屏/评论时玻璃胶囊弹簧淡出，
+              //    回来时从 1.2 缩回 1，不再一帧消失/出现。
+              Positioned(
+                right: 14,
+                bottom: bottomPad + 80,
+                child: AweGlassReveal(
+                  visible: !_clean && !_showsPanel && !_writes,
+                  alignment: Alignment.bottomRight,
+                  child: BarItemPresence(
+                    child: CornerButtons(
+                      visible: !_clean && !_showsPanel && !_writes,
+                      badge: router.hideBadges
+                          ? 0
+                          : (widget.isMain ? router.allUnread : 0),
+                      closeSignal: _toolsCloseSignal,
+                      onOpenChanged: (open) {
+                        if (mounted && _toolsOpen != open) {
+                          setState(() => _toolsOpen = open);
+                        }
                       },
-                    ),
-                  ),
-
-                // 飘心渲染层（IgnorePointer + RepaintBoundary）
-                Positioned.fill(child: HeartLayer(controller: _hearts)),
-
-                // 2) 顶部悬浮
-                if (!_theater) ...[
-                  if (!post.isGallery && !post.isLive && !_clean && !_showsPanel && !_writes)
-                    Positioned(
-                      top: topPad + 4,
-                      right: 14,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // 横屏全屏入口常驻（对齐 iOS theaterEntry；竖屏视频也可强制横屏铺满）
-                          AweGlassCircleButton(
-                            glyph: AweGlyphs.expand,
-                            size: 40,
-                            iconSize: 16,
-                            onTap: () => _enterTheater(),
-                          ),
-                          const SizedBox(width: 8),
-                          AweGlassCircleButton(
-                            glyph: AweGlyphs.search,
-                            size: 40,
-                            iconSize: 17,
-                            onTap: () => router.open(AppRoute.search),
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (widget.isMain && !_clean && !_showsPanel && !_writes)
-                    Positioned(
-                      top: topPad + 4,
-                      left: 14,
-                      child: ChannelBar(
-                        swiping: _channelSwiping,
-                        expandSignal: _streamExpandSignal,
-                        onCityTap: () => _pickCity(router),
-                      ),
-                    ),
-                ],
-
-                // 3) 工具条打开时的点击外部收起遮罩
-                if (_toolsOpen && !_clean && !_showsPanel && !_theater)
-                  Positioned.fill(
-                    child: PressRegion(
-                      onTap: () {
-                        setState(() {
-                          _toolsOpen = false;
-                          _toolsCloseSignal++;
-                        });
+                      secondaryGlyph: widget.isMain
+                          ? AweGlyphs.message
+                          : AweGlyphs.back,
+                      secondaryLabel: widget.isMain ? '消息' : '返回',
+                      onSecondaryTap: () {
+                        if (widget.isMain) {
+                          router.open(AppRoute.messages);
+                        } else {
+                          Navigator.of(context).maybePop();
+                        }
                       },
-                      child: const SizedBox.expand(),
+                      tools: _buildTools(router, post),
                     ),
                   ),
+                ),
+              ),
 
-                // 4) 右下角拇指热区 50×104 竖排液态玻璃胶囊（CornerButtons + ToolStrip）
-                if (!_clean && !_showsPanel && !_theater && !_writes)
-                  Positioned(
-                    right: 14,
-                    bottom: bottomPad + 80,
-                    child: BarItemPresence(
-                      child: CornerButtons(
-                        visible: true,
-                        badge: router.hideBadges ? 0 : (widget.isMain ? router.allUnread : 0),
-                        closeSignal: _toolsCloseSignal,
-                        onOpenChanged: (open) {
-                          if (mounted && _toolsOpen != open) {
-                            setState(() => _toolsOpen = open);
-                          }
-                        },
-                        secondaryGlyph:
-                            widget.isMain ? AweGlyphs.message : AweGlyphs.back,
-                        secondaryLabel: widget.isMain ? '消息' : '返回',
-                        onSecondaryTap: () {
-                          if (widget.isMain) {
-                            router.open(AppRoute.messages);
-                          } else {
-                            Navigator.of(context).maybePop();
-                          }
-                        },
-                        tools: _buildTools(router, post),
-                      ),
-                    ),
-                  ),
-
-                // 5) 底部：弹幕输入条 / 弹幕开关 + 文案 + 图集点 + GlassBar
-                if (!_theater)
-                  Positioned(
-                    left: 14,
-                    right: 14,
-                    bottom: bottomPad + 14 + kb,
-                    child: AweGlassFade(
-                        visible: !_showsPanel && _wheelCenter == null && !_qualityOpen,
-                        duration: const Duration(milliseconds: 160),
-                        child: _writes
-                          ? DanmakuInputBar(
-                              onSend: (text) => _sendDanmaku(post, text),
-                              onClose: () => setState(() => _writes = false),
-                            )
-                          : Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (!_clean && !post.isLive && !post.isGallery)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 2, bottom: 4),
-                                    child: DanmakuSwitch(
-                                      isOn: _danmakuOn,
-                                      lanes: _danmakuLanes,
-                                      colorMode: _danmakuColorMode,
-                                      onToggle: (v) {
-                                        setState(() => _danmakuOn = v);
-                                        router.setDanmakuOn(v);
-                                      },
-                                      onLanesChanged: (v) {
-                                        setState(() => _danmakuLanes = v);
-                                        router.setDanmakuLanes(v);
-                                      },
-                                      onWrite: _startWriting,
-                                      onColorModeChanged: (v) =>
-                                          setState(() => _danmakuColorMode = v),
+              // 5) 底部：弹幕输入条 / 弹幕开关 + 文案 + 图集点 + GlassBar
+              Positioned(
+                left: 14,
+                right: 14,
+                bottom: bottomPad + 14 + kb,
+                child: AweGlassFade(
+                  visible:
+                      !_showsPanel && _wheelCenter == null && !_qualityOpen,
+                  duration: const Duration(milliseconds: 160),
+                  child: _writes
+                      ? DanmakuInputBar(
+                          onSend: (text) => _sendDanmaku(post, text),
+                          onClose: () => setState(() => _writes = false),
+                        )
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (!_clean && !post.isLive && !post.isGallery)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 2,
+                                  bottom: 4,
+                                ),
+                                child: DanmakuSwitch(
+                                  isOn: _danmakuOn,
+                                  lanes: _danmakuLanes,
+                                  colorMode: _danmakuColorMode,
+                                  fontSize: _danmakuFontSize,
+                                  opacity: _danmakuOpacity,
+                                  vertical: _danmakuVertical,
+                                  solidColor: _danmakuSolidColor,
+                                  onToggle: (v) {
+                                    setState(() => _danmakuOn = v);
+                                    router.setDanmakuOn(v);
+                                  },
+                                  onLanesChanged: (v) {
+                                    setState(() => _danmakuLanes = v);
+                                    router.setDanmakuLanes(v);
+                                  },
+                                  onFontSizeChanged: (v) {
+                                    setState(() => _danmakuFontSize = v);
+                                    router.setDanmakuFontSize(v);
+                                  },
+                                  onOpacityChanged: (v) {
+                                    setState(() => _danmakuOpacity = v);
+                                    router.setDanmakuOpacity(v);
+                                  },
+                                  onVerticalChanged: (v) {
+                                    setState(() => _danmakuVertical = v);
+                                    router.setDanmakuVertical(v);
+                                  },
+                                  onSolidColorChanged: (v) {
+                                    setState(() {
+                                      _danmakuSolidColor = v;
+                                      _danmakuColorMode =
+                                          DanmakuColorMode.solid;
+                                    });
+                                    router.setDanmakuSolidColor(v);
+                                  },
+                                  onWrite: _startWriting,
+                                  onColorModeChanged: (v) {
+                                    setState(() => _danmakuColorMode = v);
+                                    router.setDanmakuColorMode(v.name);
+                                  },
+                                ),
+                              ),
+                            if (!_clean && post.words.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  4,
+                                  0,
+                                  68,
+                                  12,
+                                ),
+                                child: PressRegion(
+                                  onTap: () {
+                                    setState(() => _readsAll = !_readsAll);
+                                  },
+                                  child: AnimatedSize(
+                                    duration: const Duration(milliseconds: 220),
+                                    curve: AweMotion.springCurve(
+                                      AweMotion.travel,
                                     ),
-                                  ),
-                                if (!_clean && post.words.isNotEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.fromLTRB(4, 0, 68, 12),
-                                    child: PressRegion(
-                                      onTap: () {
-                                        setState(() => _readsAll = !_readsAll);
-                                      },
-                                      child: AnimatedSize(
-                                        duration: const Duration(milliseconds: 220),
-                                        curve: AweMotion.springCurve(AweMotion.travel),
-                                        alignment: Alignment.topLeft,
-                                        child: Text(
-                                          post.words,
-                                          key: ValueKey('words-${post.id}'),
-                                          maxLines: _readsAll ? 8 : 3,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: Colors.white.withValues(alpha: 0.92),
-                                            fontSize: 15,
-                                            height: 1.4,
-                                            shadows: const [
-                                              Shadow(
-                                                color: Color(0x88000000),
-                                                blurRadius: 10,
-                                              ),
-                                            ],
-                                          ),
+                                    alignment: Alignment.topLeft,
+                                    child: Text(
+                                      post.words,
+                                      key: ValueKey('words-${post.id}'),
+                                      maxLines: _readsAll ? 8 : 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.92,
                                         ),
+                                        fontSize: 15,
+                                        height: 1.4,
+                                        shadows: const [
+                                          Shadow(
+                                            color: Color(0x88000000),
+                                            blurRadius: 10,
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ),
-                                if (!_clean && post.isGallery)
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 10),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        for (int i = 0; i < galleryCount; i++)
-                                          AnimatedContainer(
-                                            duration: const Duration(milliseconds: 220),
-                                            margin: const EdgeInsets.symmetric(horizontal: 3),
-                                            width: i == _galleryIndex ? 16 : 6,
-                                            height: 6,
-                                            decoration: BoxDecoration(
-                                              color: Colors.white.withValues(
-                                                alpha: i == _galleryIndex ? 0.92 : 0.35,
-                                              ),
-                                              borderRadius: BorderRadius.circular(999),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                Center(
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.translucent,
-                                    onVerticalDragStart: (_writes || _showsPanel || _clean)
-                                        ? null
-                                        : (_) {
-                                            _bottomDragAccum = 0;
-                                            _panelPull.value = 0;
-                                          },
-                                    onVerticalDragUpdate: (_writes || _showsPanel || _clean)
-                                        ? null
-                                        : (d) {
-                                            _bottomDragAccum += d.primaryDelta ?? 0;
-                                            if (_bottomDragAccum < 0) {
-                                              final h = MediaQuery.sizeOf(context).height;
-                                              _panelPull.value =
-                                                  (-_bottomDragAccum / (h * 0.28))
-                                                      .clamp(0.0, 0.96);
-                                            }
-                                          },
-                                    onVerticalDragEnd: (_writes || _showsPanel || _clean)
-                                        ? null
-                                        : (d) {
-                                            final v = d.primaryVelocity ?? 0;
-                                            final pulled = _panelPull.value > 0.10 ||
-                                                _bottomDragAccum < -16 ||
-                                                v < -180;
-                                            _bottomDragAccum = 0;
-                                            if (pulled) {
-                                              _openCommentPanel();
-                                            } else {
-                                              _panelPull.value = 0;
-                                            }
-                                          },
-                                    onVerticalDragCancel: () {
-                                      _bottomDragAccum = 0;
-                                      _panelPull.value = 0;
-                                    },
-                                    child: RepaintBoundary(
-                                      child: glassBar,
-                                    ),
-                                  ),
                                 ),
-                              ],
+                              ),
+                            if (!_clean && post.isGallery)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    for (int i = 0; i < galleryCount; i++)
+                                      AnimatedContainer(
+                                        duration: const Duration(
+                                          milliseconds: 220,
+                                        ),
+                                        margin: const EdgeInsets.symmetric(
+                                          horizontal: 3,
+                                        ),
+                                        width: i == _galleryIndex ? 16 : 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withValues(
+                                            alpha: i == _galleryIndex
+                                                ? 0.92
+                                                : 0.35,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            999,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            Center(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onVerticalDragStart:
+                                    (_writes || _showsPanel || _clean)
+                                    ? null
+                                    : (_) {
+                                        _bottomDragAccum = 0;
+                                        _panelPull.value = 0;
+                                      },
+                                onVerticalDragUpdate:
+                                    (_writes || _showsPanel || _clean)
+                                    ? null
+                                    : (d) {
+                                        _bottomDragAccum += d.primaryDelta ?? 0;
+                                        if (_bottomDragAccum < 0) {
+                                          final h = MediaQuery.sizeOf(
+                                            context,
+                                          ).height;
+                                          _panelPull.value =
+                                              (-_bottomDragAccum / (h * 0.28))
+                                                  .clamp(0.0, 0.96);
+                                        }
+                                      },
+                                onVerticalDragEnd:
+                                    (_writes || _showsPanel || _clean)
+                                    ? null
+                                    : (d) {
+                                        final v = d.primaryVelocity ?? 0;
+                                        final pulled =
+                                            _panelPull.value > 0.10 ||
+                                            _bottomDragAccum < -16 ||
+                                            v < -180;
+                                        _bottomDragAccum = 0;
+                                        if (pulled) {
+                                          _openCommentPanel();
+                                        } else {
+                                          _panelPull.value = 0;
+                                        }
+                                      },
+                                onVerticalDragCancel: () {
+                                  _bottomDragAccum = 0;
+                                  _panelPull.value = 0;
+                                },
+                                child: RepaintBoundary(child: glassBar),
+                              ),
                             ),
-                      ),
-                    ),
-
-                // 6) 横屏全屏：退出按钮 + 暂停态中央可点播放键 + 自动隐藏的紧凑进度条
-                if (_theater) ...[
-                  if (!_playing)
-                    Positioned.fill(
-                      child: Center(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () {
-                            setState(() => _playing = true);
-                            _revealTheaterBar();
-                          },
-                          child: const SizedBox(width: 96, height: 96),
+                          ],
                         ),
-                      ),
-                    ),
-                  // 退出按钮常驻：不随进度条 3.5s 自动隐藏，横屏随时一键回竖屏
-                  if (!_clean)
-                    Positioned(
-                      top: topPad + 12,
-                      left: 16,
-                      child: AweGlassCircleButton(
-                        glyph: AweGlyphs.chevronDown,
-                        size: 44,
-                        iconSize: 18,
-                        onTap: _leaveTheater,
-                      ),
-                    ),
-                  if (_theaterBar)
-                    Positioned(
-                      left: 20,
-                      right: 20,
-                      bottom: bottomPad + 10,
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 560),
-                          child: RepaintBoundary(child: glassBar),
-                        ),
-                      ),
-                    ),
-                ],
+                ),
+              ),
 
-                // 7) 轮盘（长按中间）
-                if (_wheelCenter != null)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: RadialWheel(
-                        center: _wheelCenter!,
-                        petals: _wheelPetals(post),
-                        selected: _wheelMain,
-                      ),
+              // 7) 轮盘（长按中间）
+              if (_wheelCenter != null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RadialWheel(
+                      center: _wheelCenter!,
+                      petals: _wheelPetals(post),
+                      selected: _wheelMain,
                     ),
                   ),
+                ),
 
-                // 8) 清晰度档位条（松手落在清晰度上之后）
-                if (_qualityOpen && post.qualities.isNotEmpty)
-                  Positioned.fill(
-                    child: QualityPicker(
-                      levels: post.qualities,
-                      current: quality,
-                      onPick: (q) {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          _qualityChoice[post.id] = q;
-                          _qualityOpen = false;
-                          _seekTarget = _progressState.value.progress;
-                          _seekVersion++;
-                        });
-                        router.showNotice('已切换清晰度：${q.title}');
-                      },
-                      onDismiss: () => setState(() => _qualityOpen = false),
-                    ),
+              // 8) 清晰度档位条（松手落在清晰度上之后）：常驻挂载，显隐走玻璃弹簧
+              if (post.qualities.isNotEmpty)
+                Positioned.fill(
+                  child: QualityPicker(
+                    visible: _qualityOpen,
+                    levels: post.qualities,
+                    current: quality,
+                    onPick: (q) {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _qualityChoice[post.id] = q;
+                        _qualityOpen = false;
+                        _seekTarget = _progressState.value.progress;
+                        _seekVersion++;
+                      });
+                      router.showNotice('已切换清晰度：${q.title}');
+                    },
+                    onDismiss: () => setState(() => _qualityOpen = false),
                   ),
+                ),
 
-                // 9) 评论区：从底部 GlassBar 原地长出的液态玻璃面板
-                if (!_theater)
-                  Positioned.fill(
-                    child: PostPanelOverlay(
-                      visible: _showsPanel,
-                      post: post,
-                      bottomPad: bottomPad,
-                      liked: router.isLiked(post),
-                      onToggleLike: () => router.toggleLike(post),
-                      pull: _panelPull,
-                      onClose: () => setState(() {
-                        _showsPanel = false;
-                        _panelPull.value = 0;
-                        _bottomDragAccum = 0;
-                      }),
-                    ),
-                  ),
-              ],
-            ),
+              // 9) 评论区：从底部 GlassBar 原地长出的液态玻璃面板
+              Positioned.fill(
+                child: PostPanelOverlay(
+                  visible: _showsPanel,
+                  post: post,
+                  bottomPad: bottomPad,
+                  liked: router.isLiked(post),
+                  onToggleLike: () => router.toggleLike(post),
+                  pull: _panelPull,
+                  onClose: () => setState(() {
+                    _showsPanel = false;
+                    _panelPull.value = 0;
+                    _bottomDragAccum = 0;
+                  }),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1420,23 +1479,28 @@ class _WatchScreenState extends State<WatchScreen>
 
   List<ToolStripItem> _buildTools(AppRouter router, Post post) {
     return [
-      if (widget.isMain) ...[
-        ToolStripItem(
-          title: '刷新',
-          glyph: AweGlyphs.refresh,
-          onTap: () => router.loadRealFeed(),
-        ),
-        ToolStripItem(
-          title: '首页',
-          glyph: AweGlyphs.grid,
-          onTap: () => router.open(AppRoute.wall),
-        ),
-        ToolStripItem(
-          title: '我',
-          glyph: AweGlyphs.person,
-          onTap: () => router.open(AppRoute.me),
-        ),
-      ],
+      ToolStripItem(
+        title: '刷新',
+        glyph: AweGlyphs.refresh,
+        onTap: () => router.loadRealFeed(),
+      ),
+      ToolStripItem(
+        title: '首页',
+        glyph: AweGlyphs.grid,
+        // 卡片墙是根路由：主播放页与卡片墙打开的播放页都直接返回上一层（缩回胶囊/卡片）。
+        // 点工具时本帧还处于「工具条展开」状态，PopScope 会拦住 maybePop，
+        // 所以等收起工具条的这一帧重建完再返回。
+        onTap: () {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) router.pop();
+          });
+        },
+      ),
+      ToolStripItem(
+        title: '我',
+        glyph: AweGlyphs.person,
+        onTap: () => router.open(AppRoute.me),
+      ),
       ToolStripItem(
         title: '搜索',
         glyph: AweGlyphs.search,
@@ -1496,11 +1560,6 @@ class _WatchScreenState extends State<WatchScreen>
           onTap: () => router.open(AppRoute.listen(_currentIndex)),
         ),
         ToolStripItem(
-          title: '横屏全屏',
-          glyph: AweGlyphs.expand,
-          onTap: () => _enterTheater(),
-        ),
-        ToolStripItem(
           title: '清屏',
           glyph: AweGlyphs.clean,
           onTap: () => setState(() {
@@ -1517,17 +1576,108 @@ class _WatchScreenState extends State<WatchScreen>
     ];
   }
 
+  // ===== 清屏缩放弹簧 =====
+
+  void _cancelZoomAnim() {
+    _zoomAnim?.dispose();
+    _zoomAnim = null;
+  }
+
+  void _springZoomTo(
+    double scale,
+    Offset offset, {
+    Duration duration = const Duration(milliseconds: 340),
+    double bounce = 0.14,
+  }) {
+    _cancelZoomAnim();
+    final ctrl = AnimationController(vsync: this, duration: duration);
+    _zoomAnim = ctrl;
+    _zoomFromScale = _zoomState.value.scale;
+    _zoomFromOffset = _zoomState.value.offset;
+    _zoomToScale = scale;
+    _zoomToOffset = offset;
+    _zoomCurve = AweMotion.springCurve(
+      SpringDescription.withDurationAndBounce(
+        duration: duration,
+        bounce: bounce,
+      ),
+      seconds: duration.inMilliseconds / 1000,
+    );
+    ctrl.addListener(() {
+      if (!mounted) return;
+      final t = _zoomCurve.transform(ctrl.value.clamp(0.0, 1.0));
+      _zoomState.value = (
+        scale: (_zoomFromScale + (_zoomToScale - _zoomFromScale) * t).clamp(
+          0.2,
+          4.0,
+        ),
+        offset: Offset.lerp(_zoomFromOffset, _zoomToOffset, t)!,
+      );
+    });
+    ctrl.forward();
+  }
+
+  /// 清屏放大态点「还原」：缩放回 1× 并回弹，保持在清屏态
+  void _restoreZoom() {
+    if (!_clean) return;
+    HapticFeedback.selectionClick();
+    _pinchTriggered = true;
+    _springZoomTo(
+      1.0,
+      Offset.zero,
+      duration: const Duration(milliseconds: 300),
+    );
+    if (_zoomed) setState(() => _zoomed = false);
+  }
+
+  /// 退出清屏：弹簧缩回 1×（不再瞬间跳变、也不会停在放大后的画面）
+  void _exitClean({bool spring = true}) {
+    if (!_clean) return;
+    _pinchStartDist = null;
+    _pinchTriggered = false;
+    if (spring) {
+      _springZoomTo(
+        1.0,
+        Offset.zero,
+        duration: const Duration(milliseconds: 320),
+      );
+    } else {
+      _cancelZoomAnim();
+      _zoomState.value = (scale: 1.0, offset: Offset.zero);
+    }
+    setState(() {
+      _clean = false;
+      _zoomed = false;
+    });
+  }
+
   // ===== 多指手势：清屏 + 清屏内缩放/平移 =====
 
   void _onPointerDown(PointerDownEvent e, Post post) {
     final wasMulti = _activePointers.length >= 2;
     _activePointers[e.pointer] = e.position;
     final isMulti = _activePointers.length >= 2;
+    if (isMulti) _multiGesture = true;
+    if (isMulti != wasMulti && mounted) {
+      // 立刻重建：PageView 在双指期间锁定翻页，避免清屏手势顺带翻到下一条
+      setState(() {
+        if (isMulti && _channelSwiping) _channelSwiping = false;
+      });
+    }
     if (isMulti && !wasMulti) {
-      final pts = _activePointers.values.take(2).toList();
-      _pinchStartDist = (pts[0] - pts[1]).distance;
+      final entries = _activePointers.entries.take(2).toList();
+      final p0 = entries[0].value;
+      final p1 = entries[1].value;
+      _cancelZoomAnim();
+      _pinchStartDist = (p0 - p1).distance;
+      _pinchStartMid = (p0 + p1) / 2;
+      _pinchStartTime = e.timeStamp;
       _pinchStartScale = _zoomState.value.scale;
       _pinchTriggered = false;
+      _pinchBases
+        ..clear()
+        ..[entries[0].key] = p0
+        ..[entries[1].key] = p1;
     }
   }
 
@@ -1535,53 +1685,107 @@ class _WatchScreenState extends State<WatchScreen>
     if (!_activePointers.containsKey(e.pointer)) return;
     _activePointers[e.pointer] = e.position;
     final pointers = _activePointers.values.take(2).toList();
+    final startDist = _pinchStartDist;
     if (_activePointers.length >= 2 &&
-        _pinchStartDist != null &&
-        _pinchStartDist! > 16 &&
+        startDist != null &&
+        startDist > 40 &&
         !post.isLive &&
         !_showsPanel &&
         !_writes) {
       final dist = (pointers[0] - pointers[1]).distance;
-      final ratio = dist / _pinchStartDist!;
-      if (!_clean && ratio >= 1.18 && !_pinchTriggered) {
-        _pinchTriggered = true;
-        HapticFeedback.mediumImpact();
-        _zoomState.value = (scale: 1.0, offset: Offset.zero);
-        setState(() {
-          _clean = true;
-          _pinchStartScale = 1.0;
-          _zoomed = false;
-          _readsAll = false;
-          _toolsOpen = false;
-        });
+      final ratio = dist / startDist;
+      if (!_clean && !_pinchTriggered) {
+        // 防误触：必须两指都明显向外分开、跨度够大、且持续一小段时间，
+        // 才升级为清屏；普通双指滑动（间距基本不变）或两指轻点不会触发。
+        final startMid = _pinchStartMid;
+        final bases = _activePointers.keys.take(2).map((k) => _pinchBases[k]);
+        final elapsed = e.timeStamp - _pinchStartTime;
+        final grew = dist - startDist;
+        final bothOutward =
+            startMid != null &&
+            bases.length == 2 &&
+            bases.every((b) => b != null) &&
+            () {
+              final keys = _activePointers.keys.take(2).toList();
+              final cur = [pointers[0], pointers[1]];
+              var ok = true;
+              for (var i = 0; i < 2; i++) {
+                final base = _pinchBases[keys[i]];
+                if (base == null) {
+                  ok = false;
+                  break;
+                }
+                final before = (base - startMid).distance;
+                final after = (cur[i] - startMid).distance;
+                if (after < before + 12) {
+                  ok = false;
+                  break;
+                }
+              }
+              return ok;
+            }();
+        final armed =
+            ratio >= 1.28 &&
+            grew >= 48 &&
+            elapsed >= const Duration(milliseconds: 60) &&
+            bothOutward;
+        if (armed) {
+          _pinchTriggered = true;
+          HapticFeedback.mediumImpact();
+          _cancelZoomAnim();
+          _zoomState.value = (scale: 0.92, offset: Offset.zero);
+          setState(() {
+            _clean = true;
+            _pinchStartDist = dist;
+            _pinchStartMid = (pointers[0] + pointers[1]) / 2;
+            _pinchBases
+              ..[(_activePointers.keys.take(2).toList())[0]] = pointers[0]
+              ..[(_activePointers.keys.take(2).toList())[1]] = pointers[1];
+            _pinchStartScale = 1.0;
+            _zoomed = false;
+            _readsAll = false;
+            _hDragAccum = 0;
+            _channelSwiping = false;
+            if (_toolsOpen) _toolsCloseSignal++;
+            _toolsOpen = false;
+          });
+          // 进入清屏的收缩弹入（iOS shrink spring：0.92 → 1.0）
+          _springZoomTo(
+            1.0,
+            Offset.zero,
+            duration: const Duration(milliseconds: 360),
+          );
+        }
         return;
       }
       if (_clean && !post.isGallery) {
-        if (ratio <= 0.84 && _zoomState.value.scale <= 1.04 && !_zoomed) {
-          // 捏合回 1× 以下：退出清屏
+        // 触发清屏的那一次手势不继续缩放；抬手后再次双指张开才临时放大。
+        if (_pinchTriggered) return;
+        _cancelZoomAnim();
+        final rawNext = _pinchStartScale * ratio;
+        if (rawNext <= 0.78 && _pinchStartScale <= 1.06) {
+          // 清屏基准态捏合向内：退出清屏
           HapticFeedback.mediumImpact();
-          _zoomState.value = (scale: 1.0, offset: Offset.zero);
-          setState(() {
-            _clean = false;
-            _zoomed = false;
-          });
+          _exitClean();
           _pinchTriggered = true;
           return;
         }
-        final next = (_pinchStartScale * ratio).clamp(1.0, 3.0);
+        // 还原上一版手感：清屏内双指可跟手撑到任意大小（1×~3×），
+        // 松手统一弹簧回弹到 1×，但仍停留在清屏页面。
+        final next = rawNext.clamp(1.0, 3.0);
         final prev = _zoomState.value;
-        if ((next - prev.scale).abs() > 0.005) {
+        if ((next - prev.scale).abs() > 0.002 ||
+            (next <= 1.001 && prev.offset != Offset.zero)) {
           final nowZoomed = next > 1.04;
           _zoomState.value = (
             scale: next,
             offset: nowZoomed ? prev.offset : Offset.zero,
           );
-          // 只在跨过放大阈值时重建一次（GlassBar 文案等），连续缩放只走画布 Transform
           if (nowZoomed != _zoomed) setState(() => _zoomed = nowZoomed);
         }
         return;
       }
-      if (_clean && post.isGallery && ratio <= 0.84) {
+      if (_clean && post.isGallery && ratio <= 0.84 && !_pinchTriggered) {
         setState(() => _clean = false);
         _pinchTriggered = true;
       }
@@ -1597,25 +1801,41 @@ class _WatchScreenState extends State<WatchScreen>
       final next = z.offset + e.delta;
       _zoomState.value = (
         scale: z.scale,
-        offset: Offset(
-          next.dx.clamp(-maxX, maxX),
-          next.dy.clamp(-maxY, maxY),
-        ),
+        offset: Offset(next.dx.clamp(-maxX, maxX), next.dy.clamp(-maxY, maxY)),
       );
     }
   }
 
   void _onPointerUp(PointerEvent e) {
     final wasMulti = _activePointers.length >= 2;
+    final wasTrigger = _pinchTriggered;
     _activePointers.remove(e.pointer);
+    _pinchBases.remove(e.pointer);
     if (_activePointers.length < 2) {
       _pinchStartDist = null;
+      _pinchStartMid = null;
       _pinchTriggered = false;
-      _pinchStartScale = _zoomState.value.scale;
+      _pinchBases.clear();
+      final z = _zoomState.value;
+      if (_clean &&
+          !wasTrigger &&
+          (z.scale > 1.001 || z.scale < 0.999 || z.offset != Offset.zero)) {
+        // 松手回弹到视频本来大小，但保持清屏态
+        _springZoomTo(
+          1.0,
+          Offset.zero,
+          duration: const Duration(milliseconds: 300),
+        );
+        if (_zoomed) setState(() => _zoomed = false);
+      }
+      _pinchStartScale = 1.0;
       if (wasMulti && mounted) setState(() {});
     }
+    // 所有手指都抬起才解除多指锁定（仍有一指按着时继续保持锁定）
+    if (_activePointers.isEmpty) {
+      _multiGesture = false;
+    }
   }
-
 }
 
 class _EmptyFeed extends StatelessWidget {
@@ -1628,19 +1848,20 @@ class _EmptyFeed extends StatelessWidget {
     final router = RouterScope.of(context);
     final isLive = router.stream == StreamKind.live;
     final isFollowing = router.stream == StreamKind.following;
-    final loadFailed = router.feedOf(router.stream).loaded && !isLive && !isFollowing;
+    final loadFailed =
+        router.feedOf(router.stream).loaded && !isLive && !isFollowing;
     final title = isLive
         ? '直播频道'
         : isFollowing && !router.isLoggedIn
-            ? '登录后查看关注流'
-            : loadFailed
-                ? '暂时没有拉到内容'
-                : '正在加载…';
+        ? '登录后查看关注流'
+        : loadFailed
+        ? '暂时没有拉到内容'
+        : '正在加载…';
     final subtitle = isLive
-        ? '直播间播放暂未接入，可在首页直播频道进入示例直播间'
+        ? '直播频道暂无推荐，进入直播列表看看正在开播的房间'
         : isFollowing && !router.isLoggedIn
-            ? '关注流需要登录抖音账号'
-            : '下拉或点击下方按钮重试';
+        ? '关注流需要登录抖音账号'
+        : '下拉或点击下方按钮重试';
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -1724,7 +1945,6 @@ class _VideoCanvas extends StatelessWidget {
     required this.playing,
     required this.isActive,
     required this.playbackSpeed,
-    required this.clean,
     this.muted = false,
     this.galleryJumpVersion = 0,
     this.galleryJumpIndex,
@@ -1732,19 +1952,19 @@ class _VideoCanvas extends StatelessWidget {
     this.seekTarget,
     this.videoUrlOverride,
     this.preload = false,
-    this.pauseCapture = false,
     this.zoom,
     this.onProgress,
     this.onEnded,
     this.onGalleryPageChanged,
     this.onGalleryZoomChanged,
+    this.onSave,
+    this.onShare,
   });
 
   final Post post;
   final bool playing;
   final bool isActive;
   final double playbackSpeed;
-  final bool clean;
   final bool muted;
   final int galleryJumpVersion;
   final int? galleryJumpIndex;
@@ -1752,12 +1972,13 @@ class _VideoCanvas extends StatelessWidget {
   final double? seekTarget;
   final String? videoUrlOverride;
   final bool preload;
-  final bool pauseCapture;
   final ValueListenable<({double scale, Offset offset})>? zoom;
   final void Function(double progress, int durationSeconds)? onProgress;
   final VoidCallback? onEnded;
   final ValueChanged<int>? onGalleryPageChanged;
   final ValueChanged<bool>? onGalleryZoomChanged;
+  final VoidCallback? onSave;
+  final VoidCallback? onShare;
 
   @override
   Widget build(BuildContext context) {
@@ -1779,6 +2000,16 @@ class _VideoCanvas extends StatelessWidget {
             jumpIndex: galleryJumpIndex,
             onPageChanged: onGalleryPageChanged,
             onZoomChanged: onGalleryZoomChanged,
+            menuBuilder: (i) => [
+              PopupMenuItem(
+                label: post.imageUrls.isEmpty ? '保存到相册' : '保存第 ${i + 1} 张到相册',
+                onPressed: () => (onSave ?? () {})(),
+              ),
+              PopupMenuItem(
+                label: '分享作品',
+                onPressed: () => (onShare ?? () {})(),
+              ),
+            ],
           ),
         ],
       );
@@ -1798,31 +2029,35 @@ class _VideoCanvas extends StatelessWidget {
             seekTarget: seekTarget,
             videoUrlOverride: videoUrlOverride,
             preload: preload,
-            pauseCapture: pauseCapture,
             onProgress: onProgress,
             onEnded: onEnded,
           ),
           IgnorePointer(
-            child: Center(
-              child: _PauseMark(playing: playing),
-            ),
+            child: Center(child: _PauseMark(playing: playing)),
           ),
         ],
       );
       final zoomListenable = zoom;
-      if (clean && zoomListenable != null) {
-        // 只重建 Transform 层：进入/进行清屏缩放时不触碰 AweVideoView 子树，播放进度不中断
+      if (zoomListenable != null) {
+        // 始终保留同一层 Transform（即使恒等也包着）：进入/退出清屏只改矩阵数值，
+        // 树结构不变，AweVideoView 不会被卸载重建，播放器不重新初始化，
+        // 视频不会从头播放、也不会卡一顿。
         content = ValueListenableBuilder<({double scale, Offset offset})>(
           valueListenable: zoomListenable,
           child: content,
           builder: (context, z, child) {
-            if (z.scale <= 1.001 && z.offset == Offset.zero) return child!;
+            final Matrix4 transform;
+            if (z.scale == 1.0 && z.offset == Offset.zero) {
+              transform = Matrix4.identity();
+            } else {
+              transform = Matrix4.identity()
+                ..translateByDouble(z.offset.dx, z.offset.dy, 0, 1)
+                ..scaleByDouble(z.scale, z.scale, 1, 1);
+            }
             return Transform(
               alignment: Alignment.center,
-              transform: Matrix4.identity()
-                ..translateByDouble(z.offset.dx, z.offset.dy, 0, 1)
-                ..scaleByDouble(z.scale, z.scale, 1, 1),
-              child: child,
+              transform: transform,
+              child: child!,
             );
           },
         );
@@ -1865,7 +2100,9 @@ class _VideoCanvas extends StatelessWidget {
               ),
             ),
           ),
-          IgnorePointer(child: Center(child: _PauseMark(playing: playing))),
+          IgnorePointer(
+            child: Center(child: _PauseMark(playing: playing)),
+          ),
         ],
       ),
     );

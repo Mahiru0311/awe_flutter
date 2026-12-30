@@ -251,3 +251,88 @@
 - 横屏流程：点右上展开按钮 → `requestedOrientation=SCREEN_ORIENTATION_USER_LANDSCAPE`，`dumpsys input` 显示 `orientation=1, logicalFrame=[0,0,2800,1260]`；点左上常驻退出按钮 → 0.7s 内回到 `orientation=0, logicalFrame=[0,0,1260,2800]`，连续 8 秒不再跳回横屏，`requestedOrientation=SCREEN_ORIENTATION_PORTRAIT`；页面恢复竖屏正常 UI 与视频播放。
 - CPU：播放页 `top -H`：raster ~28%、主线程 ~17%、ExoPlayer ~14%；弹幕 30fps、玻璃捕获 15fps；暂停播放后无后台空转。
 - 透明度滑块与玻璃实时跟随需真机手感确认（自动化验证过程中设备自动锁屏，最终包已构建待装）。
+
+### 第七轮（v1.1.1+2018，基于 2017 迭代包）
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P1-25 | 已修 | `lib/app/router.dart`、`lib/screens/watch/video_view.dart`、`lib/screens/watch/watch_screen.dart`、`plugins/prism_ui/lib/liquid_glass_capture.dart` | 2017 版又把实时动态液态玻璃关掉 / 变卡 | ① `glassQuality` 默认值恢复为 prism 完整质量 `ultra`，`glassQualityVersion` 升到 2 并把 v1 被强制降级的 `standard` 迁回 `ultra`（`off` 尊重用户关闭）；② `AweVideoView` 恢复 GPU 侧同步抓帧 `RenderRepaintBoundary.toImageSync`（约 112dp 宽、80ms 一帧），删除异步 `toImage`（每 33ms GPU→CPU 回读，卡顿/发热/掉帧的根因）与 33ms 抓帧；③ 删除 `pauseCapture` 逻辑：打开评论区/工具条/清晰度/轮盘/清屏时不再冻结背景板，玻璃始终实时跟随视频；④ prism `_contentGapUs` 由 32ms 回调到 66ms（≈15fps 重捕获），避免 30fps 整场重录 |
+| P1-26 | 已修 | `lib/shared/glass_surface.dart`、`lib/screens/watch/video_wheel.dart` | 液态玻璃参数不一致（进度条 regular，胶囊/横幅/轮盘/档位条用 pill/banner/tinted） | 全项目统一以进度条 `GlassBar` 的 `LiquidGlassStyle.regular(scheme)` 为唯一材质：`AweGlassStyle.regular/pill` 都返回 `LiquidGlassStyle.regular`；`AweGlassBanner` 去掉 `banner` 预设；轮盘与清晰度档位的 `tinted` 选中态改为同材质 + 内部白色半透明蒙层/描边；通透度仍由设置页 `AweGlassTuning` 全局统一调节 |
+| P1-27 | 已修 | `lib/core/douyin_bridge.dart`、`lib/core/app_feed.dart`、`lib/app/router.dart` | 推荐流“全是老年人视频”、下拉刷新内容不换 | ① 2017 的游标方案在每次刷新把 `refresh_index` 重置回 1、`pull_type=0`，永远拿同一批首屏；恢复 iOS `DouyinBridge.refreshIndex` / `HomeFeed.round` / `NearbyFeed.round` 的**进程内单调递增**（刷新不重置）；② 未登录时优先匿名 App 推荐流（竖屏短视频、内容多样），登录后用网页推荐流跟随账号喜好；③ 网页/App 推荐流过滤 `isAd` 广告 |
+| P1-28 | 已修 | `lib/core/douyin_bridge.dart`、`lib/core/app_feed.dart` | 视频推流异常（切换清晰度/部分作品有声无画面、起播慢） | 对齐 iOS `withAudio/decodable/weakGear`：过滤 `format=dash`（无音轨）、末位 `_2` 的 ByteVC2 档、弱网档 `adapt_lowest/lower ≤1080p`，清晰度与默认播放地址优先 `/aweme/v1/play/` 重定向地址 |
+| P1-29 | 已修 | `lib/screens/watch/glass_bar.dart`、`lib/screens/watch/corner_buttons.dart`、`lib/screens/watch/danmaku_layer.dart`、`lib/shared/poke_gesture.dart` | 部分手势与界面动效缺失 | ① GlassBar 点击空白重新打开评论面板（对齐 `GlassBar.swift` `.onTapGesture { open() }`，清屏态除外）；倍速态改用 `.bouncy(0.34, bounce 0.12)` + scale 0.5 过渡，倍率胶囊出现/消失缩放淡入；② 工具条收起也有 spring 回缩（0.34s bounce 0.14）、跟随高亮 spring(0.22)、按压胶囊缩放 0.95 + 触感；③ 圆形玻璃按钮补上 `ElasticPress` 弹性按压 + 高光；④ 狂戳爱心升级为 iOS 同款弹簧弹出（0.4→1 回弹）+ 延迟 0.45s easeIn 放大上飘 60 |
+
+### 第八轮（v1.1.1+2019，真机反馈修复）
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P1-30 | 已修 | `lib/screens/watch/watch_screen.dart`、`lib/screens/watch/glass_bar.dart` | 双指放大清屏时先卡一顿、不会回弹且卡在放大画面、视频从头播放 | ① 根因是 `_VideoCanvas` 在 `clean` 由 false 变 true 时把子树从 `ClipRect→Stack` 换成 `ClipRect→ValueListenableBuilder→Stack`，`AweVideoView` 被整体重建导致释放并重开播放器（从头播放+卡顿）；现改为**始终**套同一层 `ValueListenableBuilder`，进入/退出清屏树结构不变，播放器不重建；② 清屏缩放加入弹簧：进入清屏 0.92→1.0 弹性（iOS shrink spring），捏合向内（≤0.78）直接弹簧还原并退出（不必先缩到 1.04），松手残余缩放/位移橡皮筋回正，`退出清屏` 也弹簧缩回 1×；③ 清屏进度条按 iOS `cleanKeys` 在放大态显示「还原」按钮，点击弹簧回 1× 仍留在清屏 |
+| P1-31 | 已修 | `lib/app/router.dart`、`lib/screens/wall/wall_screen.dart`、`lib/screens/watch/watch_screen.dart` | 首页点「回到刚才的视频」侧边工具变少、没回到原视频、要右滑才回去 | ① `AppRoute.feed` 支持带起始下标，`WatchScreen` 以 `isMain: true` 打开（频道栏、消息/首页/我 等完整工具）；② `AppRouter.resumeWatching(kind, index)` 对齐 iOS `Router.resume`：先切回上次的流，按 `lastWatchedPostId` 定位后 push 主播放页，回到同一条作品；③ 首页胶囊改为直接调用 `resumeWatching`（不再用 OpenContainer 另开 isMain=false 的播放页）；④ 侧边工具条去掉 `isMain` 才显示「刷新/首页/我」的限制，任何播放页都齐全（非主播放页的「首页」改为返回） |
+| P1-32 | 已修 | `lib/shared/card_wall.dart`、`lib/screens/wall/wall_screen.dart`、`lib/shared/glass_surface.dart` | 推荐页刷视频时封面为什么能拖动 | 根因是卡片外层 `ElasticPress`（prism）默认 `pullPastEdges: false`，会把卡片跟着手指位移；现卡片/直播卡与按钮类弹性控件统一 `pullPastEdges: true`（只在越界按压时回弹，不再跟手拖动），列表滑动与封面不再被拖动 |
+| P1-33 | 已修 | `lib/screens/watch/video_view.dart`、`plugins/prism_ui/lib/liquid_glass_capture.dart` | 液态玻璃依旧不随视频动态变化 | 根因：2017 版把 `_CoverFallback` 始终放在 `_videoKey`（玻璃实时帧抓取用的 RepaintBoundary）里，而 prism 的捕获重放只重放 PictureLayer、跳过 TextureLayer，于是每次抓帧都被上层的静态封面覆盖；现把封面移到 `_videoKey` 外的底层，`_videoKey` 内只留真正视频层，抓到的实时帧（RawImage 小图）覆盖封面进入玻璃捕获；并优化 prism 捕获令牌：跳过玻璃 pane 子树（进度条填充/按钮文字等玻璃内部内容永远不会进入背板捕获），避免条内动画（60fps 进度填充等）白白触发整面背板重捕获，降低发热与掉帧 |
+
+### 第九轮（v1.1.1+2021，导航模型对齐 iOS + 胶囊 zoom 转场）
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P1-34 | 已修 | `lib/main.dart`、`lib/app/router.dart` | 在卡片墙（推荐列表）按返回仍回到一个视频页；从「回到刚才的视频」回列表后右滑又露出视频页 | 根因是导航栈颠倒：根路由是播放页、卡片墙是被 push 的路由。对齐 iOS `RootView`（`NavigationStack` 根为 `WallScreen`，`Router.init` 的 `path = [.feed]`）：① 根路由改为卡片墙（首帧前只铺深色底，避免闪墙）；② 启动首帧后 `AppRouter.startFeed()` 以**无动画**方式压入主播放页 `AppRoute.feed(0)`（`ZoomOriginPageRoute.instant`）；③ `isImmersive` 改为仅当栈顶为 feed/watch/live 才沉浸（根墙不沉浸，状态栏图标正确）；④ 列表页已是根路由，返回/右滑直接退出应用，「回到刚才的视频」关闭后栈里不留视频页 |
+| P1-35 | 已修 | `plugins/prism_ui/lib/zoom_origin_route.dart`（新增，`prism_ui.dart` 导出）、`lib/app/router.dart`、`lib/screens/wall/wall_screen.dart`、`lib/screens/watch/watch_screen.dart` | 进入列表页没有「缩回底部回到刚才的视频胶囊」的动画；点胶囊回视频没有从胶囊放大 | 新增 prism `ZoomOriginPageRoute`（继承 `CardPageRoute`，复用 CardRouteMixin 弹簧/返回手势/DeferredPush）：以底部胶囊矩形为源，按宽比缩放 + 圆角从胶囊半径收拢到 0，内容前 65% 行程淡入、底色前 32% 行程补实；打开从胶囊放大、关闭（返回键 / 首页工具 / 右滑返回）反向缩回胶囊；`_ResumePill` 改为 State 组件并把胶囊屏幕矩形实时发布到 `resumePillRect`，关闭时每帧解析胶囊当前位置保证落点准确；`instant` 仅跳过打开动画（启动首条），关闭仍有缩回动画；首页工具改为直接 `router.pop()`（收起工具条后下一帧再 pop，避免被 `PopScope` 拦截） |
+| P1-36 | 已修 | `lib/app/router.dart`、`lib/screens/watch/watch_screen.dart`、`lib/screens/wall/wall_screen.dart` | 点「回到刚才的视频」有时落到别的频道（如同城占位页）而不是原作品 | ① `resumeWatching` 先按 `lastWatchedPostId` 在当前流查找，找不到则遍历其余已显示流，选中包含该作品的流；目标流为空（如未定位的同城）时退到有内容的流，避免打开占位页；② `WatchScreen` 初始作品在首帧后即上报 `setResumeIndex`（此前只在翻页后上报，未翻页就返回时胶囊停在旧作品） |
+
+### 第十轮（v1.1.1+2022~2024：转场落点 / 底层页滑动 / 清屏手势 / 移除横屏 / 流畅度）
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P1-37 | 已修 | `plugins/prism_ui/lib/zoom_origin_route.dart`、`lib/screens/wall/wall_screen.dart`、`lib/app/router.dart` | 退出到列表的缩小动画终点不是底部「回到刚才的视频」胶囊（按宽等比缩放导致终点又高又超出屏幕底部） | 改为整页按矩形四边插值：x/y 分别映射到胶囊矩形，底边锚定胶囊底边；关闭时顶边一路下落到胶囊顶边、打开时从胶囊向上撑满全屏；胶囊矩形改由全局锚点 `resumePillScreenRect()` 每帧实时测量，不再用构建时缓存值 |
+| P1-38 | 已修 | `plugins/prism_ui/lib/page_transition.dart`、`plugins/prism_ui/lib/zoom_origin_route.dart` | 点「回到刚才的视频」与退出列表时，底层卡片墙都会明显横向滑动一下，附着不自然 | `CardRouteMixin` 新增 `slidesCoveredPage` 与 `_coveredStaysPut`；`ZoomOriginPageRoute` 覆盖为 `false`；被覆盖的下层页 `_dx` 不再叠加 `_coveredSlide` 视差，保持原地 |
+| P1-39 | 已修 | `lib/screens/watch/watch_screen.dart` | 双指清屏时页面卡一顿，且视频从头播放 | 根因：`_VideoCanvas` 非清屏返回 `child`、清屏/放大返回 `Transform(child)`，树结构切换让 `AweVideoView` 被卸载重建、播放器重新初始化；改为始终包一层 `Transform`（恒等也保留），只更新矩阵 |
+| P1-40 | 已修 | `lib/screens/watch/watch_screen.dart` | 双指清屏后同一次手势继续放大，回不到正常大小；清屏内再放大不能固定 | 清屏缩放分支在 `_pinchTriggered` 为 true 时直接 return：触发清屏的手势只负责进入清屏并弹回 1.0×，抬手后重新双指张开才缩放且松手保持；手势提示文案同步更新 |
+| P1-41 | 已修 | `lib/screens/watch/watch_screen.dart`、`lib/main.dart`、`android/app/src/main/AndroidManifest.xml` | 删除横屏播放逻辑 | 移除 `_theater/_theaterBar`、`_enterTheater/_leaveTheater/_toggleTheaterBar/_revealTheaterBar`、顶部展开入口、工具条「横屏全屏」、方向切换 `SystemChrome` 调用与相关布局；`main()` 与 Manifest 全局锁竖屏；`_VideoCanvas` 移除无用 `clean` 参数 |
+| P1-42 | 已修 | `lib/screens/watch/watch_screen.dart` | 滑动/回看流畅度 | 参考 `refs/flutter_video_feed` 的控制器缓存：前后相邻页都预热（`preload: idx == cur ± 1`），回滑上一页复用已初始化的播放器，不再现建 ExoPlayer；`dart format` 全量整理并清除 analyzer 提示 |
+
+### 第十一轮（v1.1.1+2025：转场底层静止 / 清屏手感回弹 / 玻璃显隐 / 评论面板 zoom / Ambient）
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P1-43 | 已修 | `plugins/prism_ui/lib/page_transition.dart` | 点「回到刚才的视频」与退出视频时仍有底层列表「向右翻/滑一下」的附着感 | 根因：`CardRouteMixin` 的覆盖层逻辑仍对下层卡片墙做 uncovered 条带裁切与暗幕（`_coveredByOpaque`），缩放转场期间墙面被逐步擦除/压暗，看起来像在横向翻页。修复：`_syncCoveredByOpaque` 增加 `next.slidesCoveredPage` 条件；`_uncoveredRegions` 与暗幕绘制在 `_stillCovered` 时全部跳过；底层墙保持完整静止，只由上层缩放页覆盖 |
+| P1-44 | 已修 | `lib/screens/watch/watch_screen.dart` | 双指清屏误触；上一版双指放大不能回弹（或改后只能弹一下不能自由放大） | ① 清屏触发防误触：跨度须 >40dp、放大比 ≥1.28、两指间距增长 ≥48dp、持续 ≥60ms、且两指都向外移动 ≥12dp（普通双指滑动/轻点不触发）；② 还原上一版手感：清屏内双指可跟手撑到任意大小（1×~3×），松手统一弹簧回弹到 1×（300ms）并保持清屏；③ 清屏基准态捏合向内仍退出清屏（仅在起始≈1×时）；触发清屏的那次手势不继续缩放 |
+| P1-45 | 已修 | `lib/shared/glass_surface.dart`、`lib/screens/watch/watch_screen.dart`、`lib/screens/listen/listen_screen.dart` | 液态玻璃出现/消失多为硬切，缺少 prism/FlClash 那种弹出淡入淡出 | 新增 `AweGlassReveal`（对齐 prism `BarItemPresence`：416ms / bounce 0.25 弹簧，1.2→1.0 + LiquidGlassFade 淡入淡出，保留实时折射）；播放页搜索圆钮、频道栏、右下角工具胶囊常驻挂载并切换显隐；听抖音页顶栏返回键 / 标题 / 倍速胶囊补 `LiquidGlassGroup` + `BarItemPresence` |
+| P1-46 | 已修 | `lib/screens/watch/post_panel.dart` | 评论区展开只是高度拉伸，缺少与进出播放页一致的 zoom 展开感 | 评论面板改为从底部 GlassBar 屏幕矩形到展开矩形的四边插值（`Rect.lerp`），底边锚定、顶边上升、圆角 27→32；内部版式按展开尺寸布局后用 `FittedBox` 同步缩放，内容/手柄/输入条按进度淡入；展开/收起/拖动吸附逻辑保持 |
+| P1-47 | 已修 | `lib/screens/watch/video_view.dart` | 视频未铺满时的 Ambient 背景像把一帧/封面直接当背景，细节可辨 | 对齐 `Awe/Shared/Ambient.swift`：无封面时纯 `#161823` 底色（去掉渐变）；有封面时用 24px 小图放大成纯色块，经 60% 原色 + 40% 亮度矩阵降饱和，再压暗到适合白字/玻璃条的亮度；不再出现可辨认画面 |
+
+### 第十二轮（v1.1.1+2026：底部误开评论 / 双指清屏误触换流 / 评论收起加速 / 弹幕与清晰度弹层动画 / Ambient 更柔更糊）
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P1-48 | 已修 | `lib/screens/watch/glass_bar.dart`、`lib/screens/watch/watch_screen.dart` | 点击底部玻璃条也会打开评论区 | 去掉 `GlassBar` 的 `onTap -> onOpenPanel`（及无用回调参数）；只有外层上滑手势（`onVerticalDrag` 上拉）能展开评论区，横向拖动仍为快进/图集翻图 |
+| P1-49 | 已修 | `lib/screens/watch/watch_screen.dart` | 双指清屏容易误触左右滑换频道，顺带翻页 | 新增 `_multiGesture`（本次触摸出现双指即锁定到全部抬起）；双指按下/抬起时 `setState` 立即锁定/解锁 `PageView` 与 `PageView` physics；横向拖动 start/update/end 均检查 `_multiGesture` 或 `_activePointers.length > 1`，清屏触发时清空 `_hDragAccum` 与 `_channelSwiping` |
+| P1-50 | 已修 | `lib/screens/watch/post_panel.dart` | 评论区收起太慢 | `_openCtrl.reverseDuration` 620ms → 300ms，收起曲线 `easeInOutCubic` → `easeOutCubic`（离手即快速缩回、尾部柔和落回 GlassBar）；展开保持原 780ms 慢弹簧不变 |
+| P1-51 | 已修 | `lib/screens/watch/danmaku_bar.dart`、`lib/screens/watch/video_wheel.dart`、`lib/screens/watch/watch_screen.dart` | 弹幕设置面板 / 清晰度档位条点击展开、收起没有动画（硬切） | 弹幕面板改为常驻挂载 + `AweGlassReveal(visible: _open, scaleFrom: 0.86, alignment: bottomLeft, 360ms, bounce 0.22)`（同列表页右上角玻璃弹簧显隐，带 `LiquidGlassFade`）；`QualityPicker` 增加 `visible` 并在播放页常驻挂载，内部档位条走 `AweGlassReveal(0.86, 220ms bounce)` |
+| P1-52 | 已修 | `lib/screens/watch/video_view.dart` | 视频未铺满时的 Ambient 背景还不够柔、不够模糊 | 封面源图 24px → 8px 双线性放大（只剩大色块），降饱和矩阵从 60/40 改为 50/50 更柔；暗幕保持 32%。已核对 prism `LiquidGlass` 采样整幅背景（含 Ambient 层），底部玻璃条原本就取到柔色，不需改材质 |
+
+### 第十三轮（v1.1.2+2027：对齐 AWE v1.1.2 源码，补齐 P0/P1/P2 未完成功能）
+
+参考源码：`C:/Users/Rem/Desktop/Awe/Awe-1.1.2/huami1314-Awe-3eb1f52`（相对 1.1.1 仅 iOS 横屏/Duo 修复，作为功能对齐蓝本；横屏能力的 Android 侧始终未加回）。
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P0-1 | 已修（待真机账号复测） | `lib/core/live_im.dart`（新）、`lib/core/live_chat.dart`（新）、`lib/screens/live/live_room_screen.dart`、`lib/screens/wall/wall_screen.dart` | 直播间是静态示例，未接真实拉流/弹幕/礼物 | ① 隐藏 WebView 打开 `live.douyin.com/<webRid>` 并注入 hook 拦截 `/webcast/im/(push|fetch)` 的 WebSocket/fetch/XHR 帧，base64 回传 JS 通道 `AweLiveIM`，自写无 schema protobuf + gzip 解码；解析聊天/表情/礼物/进入/点赞/关注/下播/统计（在线人数、点赞总数、榜单一览头像）；② 真实直播流多线路 `VideoPlayerController.networkUrl` 逐线路重试、15s 超时、失败自动切下一线路并可点重试，`didUpdateWidget` 切房/失活停播；③ 弹幕区/礼物横幅（3.2s 弹簧入场）/说话输入条（官方 contenteditable + `/webcast/room/chat` 确认）/点赞（350ms 合批最多 15 次）/分享/清屏/关注/主播与观众胶囊/下播提示；④ 面墙真实直播列表 `fetchLiveRooms()`，带 loading/空/错误重试；watch 页直播入口携带 `LiveRoom` 直接进对应房间 |
+| P0-2 | 已修（发送按 iOS 现状暂未开放） | `lib/core/native_im.dart`（新）、`lib/core/inbox.dart`（新）、`lib/screens/messages/messages_screen.dart`、`lib/app/router.dart`、`lib/core/douyin_bridge.dart` | 私信是本地回显演示，无真实会话/未读 | ① `NativeIm` 直连 `imapi.douyin.com` protobuf 信封（WebView Cookie + `_envelope` + seq），实现 2043 初始化同步、301 消息分页、610 会话刷新、2002 已读上报、603 删会话、701 删消息、921 置顶/免打扰、1001 陌生人会话、`fetchImUsers` 按 sec 批量补昵称头像；KICK/未登录识别并回退登录引导；② `Inbox` 统一会话/陌生人/未读合计，15s 轮询、节流、置顶优先与时间排序，路由 `allUnread` 与首页角标联动；③ 消息页重写：陌生人区块、会话行（头像/预览/时间/未读/置顶/免打扰）、长按 `ContextMenuRegion`（置顶/免打扰/删除+确认）、空/登录/错误态；聊天页初始/更早消息分页、6s 轮询新消息、按 5 分钟插入时间分隔、系统消息居中、文本/表情/视频/图片占位气泡、消息长按拷贝/删除、已读上报；按 iOS `Features.sendingEnabled=false` 发送时提示「完善中，暂时不能发送」 |
+| P0-3 | 已修 | `lib/screens/watch/post_panel.dart`、`lib/core/comment_media.dart`、`lib/core/native_bridge.dart`、`lib/core/douyin_bridge.dart`、`lib/shared/awe_glyphs.dart` | 评论不能发图/表情，@ 仅本地 | ① 评论输入条重写：相册选图（`pickImage` + `CommentImageUploader.pickAndUpload`：ApplyImageUpload → 上传 → Commit，AWS4 签名 + CRC32，`uid` 随登录态），草稿 72×72 预览可移除，发送后本地评论带图/注释图预览（`Image.file` 临时文件）；② 表情面板走 `EmoticonService` 真实表情包（`Image.file`/代码文字），支持 `[code]` 内联渲染、退格整段删 `[xxx]`、键盘/表情切换；③ @ 列表接 `fetchAtList` 真实关注用户并按光标插入，未登录引导登录；④ 图集/视频保存相册接 `NativeBridge.savePostToGallery`（下载 + MediaStore 写入），图集可批量保存 N 张并提示结果；⑤ 分享面板补「系统分享」→ Android 原生 `ACTION_SEND` Chooser |
+| P1-1 | 已修 | `lib/app/router.dart`、`lib/screens/profile/settings_screen.dart`、`lib/screens/watch/danmaku_bar.dart`、`lib/screens/watch/danmaku_layer.dart`、`lib/screens/watch/watch_screen.dart` | 设置页弹幕缺项，字号/不透明度/位置/颜色未持久化 | ① `AppRouter` 新增 `danmakuFontSize`(14~20) / `danmakuOpacity`(0.3~1) / `danmakuVertical`(-1~1) / `danmakuSolidColor` / `danmakuColorMode` 持久化与 setter；② 设置页「弹幕设置」补齐：行数步进器（— N ＋，1~10）、字号/不透明度/位置滑块（带数值/偏上居中偏下标签）、8 色取色板 + 随机 + 彩虹；关闭弹幕时隐藏细分项；③ `DanmakuSwitch` 弹出面板同款补齐全部选项并改用 `PressRegion`；④ `DanmakuLayer` 支持字号、不透明度、位置上下偏移、单色/随机/彩虹，排轨缓存 key 覆盖新参数 |
+| P1-2 | 已修 | `lib/screens/profile/settings_screen.dart` | 设置页缺缓存大小、反馈链接、独立退出登录行、实验项不对应 | ① 设置页改 Stateful，进入即统计「沙盒临时目录递归大小 + 图片内存缓存」，清理缓存行副标题实时显示（如 `62.6 MB`/`KB`），清理后重新统计；② 反馈行复制诊断信息并用 `NativeBridge.openUrl` 打开 `https://github.com/huami1314/Awe/issues`（失败回退弹窗展示链接）；③ 已登录时底部独立「退出登录」红色行 + 确认弹窗，账号卡片登录态改为仅提示不再误触退出；④ 移除与 iOS 不对应的「悬浮 NavigationDock 预览」实验项（`useFloatingDock` 字段保留兼容旧配置）；⑤ 版本号/关于更新为 `1.1.2 (2027)` |
+| P1-3 | 已修 | `lib/screens/search/search_screen.dart`、`lib/shared/stream_tabs.dart`、`lib/core/router`、`lib/screens/profile/settings_screen.dart`、`lib/screens/watch/danmaku_bar.dart` | 搜索页等仍有裸 `GestureDetector` 按压无状态层 | 搜索页清空/换一换/热榜 tab/热榜行/词条单元全部换 prism `PressRegion`（带按压层）；频道文字 tab 与频道胶囊内 tab 改 `PressRegion` 并去掉频道胶囊外层重复 `GestureDetector`；个人主页/消息页此前已全部使用 `PressRegion`/`AweGlassPill`。搜索历史按 iOS 补齐：初始 4 条 + 展开更多/收起、清空二次确认、单条长按（`ContextMenuRegion`）删除 |
+| P1-4 | 已修 | `lib/screens/watch/gallery_view.dart`、`lib/screens/watch/watch_screen.dart` | 图集缺长按菜单/保存分享 | 图集每页加 `ContextMenuRegion` 长按菜单：保存到相册（保存全部，iOS `_savePost` 同链）、分享作品（原生分享）；`_animateTo` 缩放曲线改 prism `snappy` 弹簧；保留既有双指/双击缩放、放大后平移锁翻页、PageView 翻页与拖动进度条 `animateToPage` 实时翻图 |
+| P2-1 | 已修 | `lib/shared/glass_surface.dart`、`lib/screens/watch/glass_bar.dart`、`lib/screens/watch/video_view.dart`、`lib/shared/stream_tabs.dart`、`lib/screens/wall/wall_screen.dart` | 个别动画仍是 ease 曲线 | 新增 `AweMotion.clampedSpringCurve`（prism 弹簧 + 0..1 限幅，避免透明度/颜色/材质插值越界）；`AweGlassFade`、`AweGlassStyleTween` 默认、GlassBar 状态切换、视频首帧淡入、频道文字颜色/下划线、卡片墙切频道 `animateToPage`、SearchField 取消按钮、弹幕切换等统一走 prism 弹簧；GlassBar 播放进度条保持 linear（与视频进度同步，不能弹簧抖动） |
+| P2-2 | 已修（待真机锁屏/通知栏复测） | `lib/core/awe_audio_service.dart`（新）、`lib/screens/listen/listen_screen.dart`、`lib/main.dart`、`android/app/src/main/kotlin/com/huami/awe/MainActivity.kt`、`android/app/src/main/AndroidManifest.xml`、`pubspec.yaml` | 听抖音不能后台/锁屏播放，无媒体会话 | 接入 `audio_service ^0.18.19` + `audio_session ^0.2.4`：`AweAudioService` 初始化 MediaSession/AudioSession（music 配置），`ListenScreen` 作为 delegate 提供播放/暂停/seek/上一首/下一首/倍速，推送曲目元数据（标题/作者/封面/时长）、播放态、进度与倍速到通知栏/锁屏（~1s 节流）；Android 声明 `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK` / `POST_NOTIFICATIONS`，注册 AudioService 服务与 MediaButtonReceiver，`MainActivity` 改继承 `AudioServiceActivity`；切后台不再主动暂停，离开页面 dispose 时 detach + `stop()` 撤回通知；被应用内其它页面盖住仍按原逻辑暂停并恢复 |
+| P2-3 | 已修（现状已具备遮罩） | `lib/screens/watch/video_view.dart` | 清晰度切换短暂黑帧 | 换 URL 时封面 `_CoverFallback` 始终垫在视频层下方、新视频首帧前透明度为 0，视频层 `AnimatedOpacity` 改 prism 限幅弹簧淡入，切换期间看到的是封面而不是黑帧；抓帧玻璃源在切换期间清空并由新流首帧重新填充 |
+| P2-4 | 说明 | `lib/screens/profile/settings_screen.dart`、`lib/screens/watch/video_view.dart`、`lib/theme/palette.dart` | 列表卡片玻璃权衡 / 深色玻璃观感 | 列表卡片继续使用实色 `Surface`（避免滚动时每帧多块玻璃重捕获掉帧），仅悬浮层/顶栏/底栏/播放页用 `LiquidGlass`；深色墨蓝卡片与 prism 深色 tint 在上一轮已调校，本轮未回退 |
+
+真机与构建验证（2027）：`flutter analyze` 0 issues；`flutter build apk --release --split-per-abi --target-platform android-arm64` 成功（22.7MB）；桌面副本 `awe_v1.1.2_2027_arm64.apk`，已通过 `adb push` + `pm install -r` 安装到 `10AE4X2TN6000UX`（versionName=1.1.2 / versionCode=4027 / targetSdk=36）；冷启动进程存活（pid 2675）、`topResumedActivity=com.huami.awe/.MainActivity`、logcat 无 `FATAL EXCEPTION` / `E/flutter` / `PlatformException`。按约束未用 root 注入手势/截图验收播放与直播逻辑；直播拉流/弹幕、私信列表与聊天、评论发图/表情、相册保存、后台媒体通知需用户真机账号复测。
+
+### 第十四轮（v1.1.2+2028：私信真实发送补齐）
+
+| 编号 | 状态 | 涉及文件 | 问题 | 修复内容 |
+| --- | --- | --- | --- | --- |
+| P0-2b | 已修（待真机账号复测） | `lib/core/im_chat_page.dart`（新）、`lib/screens/messages/messages_screen.dart` | 私信只能看不能发（上一轮沿用 iOS `Features.sendingEnabled=false` 只弹提示），也不能发图 | ① 1:1 移植 iOS `DYChatPage` + `DYWebScripts`：聊天页内嵌 1×1 透明隐藏 WebView 打开 `www.douyin.com/chat`（同 WebView cookie 已登录），JS 通道 `AweChatWeb` 异步回传；切到目标会话（`conversationStore.setCurConversation`，没有会话时用官方 adapter 按 uid 开新会话）、通过官方编辑器（fiber `memoizedProps.editor` + `replaceText`）写入文字、点官方 `.e2e-send-msg-btn` 并等输入框清空确认；绝不自动重发。② 发送按钮接真实链路：乐观插入本地消息（发送中…），返回 notSent 标「发送失败，长按可重新发送」；提交/未确认则轮询服务器消息确认并在到达后替换，结果不明提示勿重复发送；发送后刷新会话列表与未读。③ 输入条新增发图按钮：系统选图 → 隐藏页官方上传框（`DataTransfer` + `sendImage` 脚本）发送，本地先显示图片预览，失败可长按重发；长按本地消息菜单支持拷贝/重新发送/删除。④ 进入聊天页或聚焦输入框时预热网页，离开页面释放（加载 about:blank）。 |
+| 版本 | 已更新 | `pubspec.yaml`、`lib/screens/profile/settings_screen.dart` | 版本号 | `1.1.2+2028` / 关于页 `1.1.2 (2028)`；`flutter analyze` 0 issues；arm64 release 22.7MB，桌面副本 `awe_v1.1.2_2028_arm64.apk`（构建时真机未连接，待插上后安装复测）。 |

@@ -5,11 +5,7 @@ import '../core/app_feed.dart';
 
 /// 真实作者头像组件：有 avatarUrl 时走 Image.network（携带抖音请求头），失败或离线时回退到首字色块。
 class AweAvatar extends StatelessWidget {
-  const AweAvatar({
-    super.key,
-    required this.author,
-    required this.size,
-  });
+  const AweAvatar({super.key, required this.author, required this.size});
 
   final Author author;
   final double size;

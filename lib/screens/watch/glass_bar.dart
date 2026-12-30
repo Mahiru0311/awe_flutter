@@ -15,9 +15,10 @@ import 'speed_hold.dart';
 /// 1:1 复刻 Awe/Feed/GlassBar.swift：
 /// - 从左往右填的亮色 = 播放进度（独立 RepaintBoundary 驱动，不重绘玻璃层）
 /// - 横着拖 = 快进（松手才 seek，拖动期间只预览时间）；图集横着拖按 iOS 公式翻图
-/// - **仅上滑**（位移 < -20dp 或上滑速度 < -220）展开评论区；点击玻璃条不再误触面板
+/// - **仅上滑**（位移 < -20dp 或上滑速度 < -220）展开评论区；点击玻璃条不再打开面板
+///   （由外层 watch_screen 的上滑手势统一处理，避免误触弹出评论）
 /// - 头像 / 标题 / 点赞 / 倍速胶囊均为独立可点击热区
-/// - 玻璃样式使用 prism_ui 与 FlClash 相同的默认 LiquidGlassStyle.regular
+/// - 底栏玻璃采用 Prism pill 光学路径，参考 FlClash 的通透浮动底栏
 class GlassBar extends StatefulWidget {
   const GlassBar({
     super.key,
@@ -26,6 +27,8 @@ class GlassBar extends StatefulWidget {
     required this.playing,
     required this.liked,
     required this.clean,
+    this.zoomed = false,
+    this.onRestoreZoom,
     required this.boost,
     required this.rate,
     required this.locksSpeed,
@@ -33,7 +36,6 @@ class GlassBar extends StatefulWidget {
     required this.onToggleLike,
     required this.onScrub,
     required this.onScrubEnd,
-    required this.onOpenPanel,
     required this.onExitClean,
     required this.onResetRate,
     this.onAuthorTap,
@@ -47,6 +49,8 @@ class GlassBar extends StatefulWidget {
   final bool playing;
   final bool liked;
   final bool clean;
+  final bool zoomed;
+  final VoidCallback? onRestoreZoom;
   final double? boost;
   final double rate;
   final bool locksSpeed;
@@ -54,7 +58,6 @@ class GlassBar extends StatefulWidget {
   final VoidCallback onToggleLike;
   final ValueChanged<double> onScrub;
   final ValueChanged<double> onScrubEnd;
-  final VoidCallback onOpenPanel;
   final VoidCallback onExitClean;
   final VoidCallback onResetRate;
   final VoidCallback? onAuthorTap;
@@ -110,7 +113,9 @@ class _GlassBarState extends State<GlassBar> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxW = constraints.maxWidth;
-        final targetWidth = widget.clean ? _cleanWidth().clamp(44.0, maxW) : maxW;
+        final targetWidth = widget.clean
+            ? _cleanWidth().clamp(44.0, maxW)
+            : maxW;
         _barWidth = targetWidth;
         final radius = widget.clean ? 22.0 : 27.0;
 
@@ -125,8 +130,8 @@ class _GlassBarState extends State<GlassBar> {
               height: widget.clean ? 44 : 54,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                // 点击空白处只吞掉事件：不再打开评论区（评论区固定为上滑手势）
-                onTap: () {},
+                // 只有上滑手势（外层 watch_screen）才展开评论区，点击玻璃条不触发；
+                // 横向拖动保持快进 / 图集翻图。
                 onHorizontalDragStart: widget.post.isLive
                     ? null
                     : (_) {
@@ -157,10 +162,12 @@ class _GlassBarState extends State<GlassBar> {
                             _barWidth / widget.galleryCount,
                             _barWidth / 4,
                           );
-                          final step =
-                              (_flipDragAccum / math.max(12.0, one)).round();
-                          final target = (_flipOrigin + step)
-                              .clamp(0, widget.galleryCount - 1);
+                          final step = (_flipDragAccum / math.max(12.0, one))
+                              .round();
+                          final target = (_flipOrigin + step).clamp(
+                            0,
+                            widget.galleryCount - 1,
+                          );
                           if (target != _lastFlippedIndex) {
                             _lastFlippedIndex = target;
                             HapticFeedback.selectionClick();
@@ -169,7 +176,8 @@ class _GlassBarState extends State<GlassBar> {
                           return;
                         }
                         final next =
-                            ((_scrubValue ?? _dragStartProgress) + delta / _barWidth)
+                            ((_scrubValue ?? _dragStartProgress) +
+                                    delta / _barWidth)
                                 .clamp(0.0, 1.0);
                         setState(() => _scrubValue = next);
                         widget.onScrub(next);
@@ -229,6 +237,8 @@ class _GlassBarState extends State<GlassBar> {
                             scrub: _scrubValue,
                             flips: _flips,
                             clean: widget.clean,
+                            zoomed: widget.zoomed,
+                            onRestoreZoom: widget.onRestoreZoom,
                             boost: widget.boost,
                             playing: widget.playing,
                             rate: widget.rate,
@@ -284,7 +294,9 @@ class _BarFill extends StatelessWidget {
                 widthFactor: v.clamp(0.0, 1.0),
                 heightFactor: 1,
                 child: ColoredBox(
-                  color: Colors.white.withValues(alpha: scrub != null ? 0.30 : 0.16),
+                  color: Colors.white.withValues(
+                    alpha: scrub != null ? 0.30 : 0.16,
+                  ),
                 ),
               ),
             );
@@ -302,6 +314,8 @@ class _BarContent extends StatelessWidget {
     required this.scrub,
     required this.flips,
     required this.clean,
+    required this.zoomed,
+    this.onRestoreZoom,
     required this.boost,
     required this.playing,
     required this.rate,
@@ -323,6 +337,8 @@ class _BarContent extends StatelessWidget {
   final double? scrub;
   final bool flips;
   final bool clean;
+  final bool zoomed;
+  final VoidCallback? onRestoreZoom;
   final double? boost;
   final bool playing;
   final double rate;
@@ -343,33 +359,49 @@ class _BarContent extends StatelessWidget {
     final key = boost != null
         ? const ValueKey('speed')
         : scrub != null
-            ? const ValueKey('scrub')
-            : flips && post.isGallery
-                ? const ValueKey('flips')
-                : clean
-                    ? const ValueKey('clean')
-                    : ValueKey('normal-${post.id}');
+        ? const ValueKey('scrub')
+        : flips && post.isGallery
+        ? const ValueKey('flips')
+        : clean
+        ? const ValueKey('clean')
+        : ValueKey('normal-${post.id}');
+    // 对齐 GlassBar.swift：倍速用 .bouncy(0.34, extraBounce 0.12) + scale(0.5) 过渡，
+    // 其余状态（拖动时间 / 图集翻页 / 清屏 / 作品切换）用 0.2s 平滑缩放淡入。
+    final isSpeed = boost != null;
+    final spring = SpringDescription.withDurationAndBounce(
+      duration: const Duration(milliseconds: 340),
+      bounce: 0.12,
+    );
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 220),
-      switchInCurve: Curves.easeOutCubic,
+      duration: isSpeed
+          ? const Duration(milliseconds: 340)
+          : const Duration(milliseconds: 200),
+      switchInCurve: isSpeed
+          ? AweMotion.clampedSpringCurve(spring, seconds: 0.34)
+          : AweMotion.clampedSpringCurve(AweMotion.snappy, seconds: 0.2),
       switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, anim) => FadeTransition(
-        opacity: anim,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
-          child: child,
-        ),
-      ),
-      child: KeyedSubtree(
-        key: key,
-        child: _buildContent(),
-      ),
+      transitionBuilder: (child, anim) {
+        final speedChild = child.key == const ValueKey('speed');
+        return FadeTransition(
+          opacity: anim,
+          child: ScaleTransition(
+            scale: Tween<double>(
+              begin: speedChild ? 0.5 : 0.94,
+              end: 1.0,
+            ).animate(anim),
+            child: child,
+          ),
+        );
+      },
+      child: KeyedSubtree(key: key, child: _buildContent()),
     );
   }
 
   Widget _buildContent() {
     if (boost != null) {
-      return Center(child: SpeedLabel(speed: boost!, locks: locksSpeed));
+      return Center(
+        child: SpeedLabel(speed: boost!, locks: locksSpeed),
+      );
     }
     if (scrub != null) {
       return ValueListenableBuilder<({double progress, int duration})>(
@@ -434,20 +466,38 @@ class _BarContent extends StatelessWidget {
       return Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
+          // 对齐 GlassBar.swift cleanKeys：放大态显示「还原」，非放大态显示「退出清屏」
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: onExitClean,
-            child: const SizedBox(
-              width: 40,
-              height: 40,
-              child: Center(
-                child: AweSymbolReplace(
-                  glyph: AweGlyphs.close,
-                  size: 15,
-                  color: Colors.white,
-                ),
-              ),
-            ),
+            onTap: zoomed ? (onRestoreZoom ?? onExitClean) : onExitClean,
+            child: zoomed
+                ? const SizedBox(
+                    height: 40,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 8),
+                      child: Center(
+                        child: Text(
+                          '还原',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Center(
+                      child: AweSymbolReplace(
+                        glyph: AweGlyphs.close,
+                        size: 15,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
           ),
           if (!post.isLive) ...[
             const SizedBox(width: 4),
@@ -537,10 +587,7 @@ class _BarContent extends StatelessWidget {
         if (!post.isLive && !post.isGallery)
           Padding(
             padding: const EdgeInsets.only(right: 4),
-            child: _PlayedTime(
-              progress: progress,
-              totalOf: totalOf,
-            ),
+            child: _PlayedTime(progress: progress, totalOf: totalOf),
           ),
         if (post.isGallery)
           Padding(
@@ -554,39 +601,56 @@ class _BarContent extends StatelessWidget {
               ),
             ),
           ),
-        if (rate != 1.0)
-          Padding(
-            padding: const EdgeInsets.only(right: 2),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onResetRate,
-              child: SizedBox(
-                height: 44,
-                child: Center(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      child: AweNumericText(
-                        SpeedLabel.format(rate),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+        Padding(
+          padding: const EdgeInsets.only(right: 2),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            switchInCurve: AweMotion.springCurve(
+              AweMotion.snappy,
+              seconds: 0.2,
+            ),
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.6, end: 1.0).animate(anim),
+                child: child,
+              ),
+            ),
+            child: rate != 1.0
+                ? GestureDetector(
+                    key: const ValueKey('rate-capsule'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onResetRate,
+                    child: SizedBox(
+                      height: 44,
+                      child: Center(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            child: AweNumericText(
+                              SpeedLabel.format(rate),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              ),
-            ),
+                  )
+                : const SizedBox.shrink(key: ValueKey('rate-none')),
           ),
+        ),
         GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onToggleLike,

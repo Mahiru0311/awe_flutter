@@ -13,10 +13,11 @@ abstract final class AweMotion {
   static const Duration glassGlowOut = Duration(milliseconds: 360);
 
   /// 来自 navigation_dock.dart: _travelSpring (胶囊位移)
-  static final SpringDescription travel = SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 400),
-    bounce: 0.15,
-  );
+  static final SpringDescription travel =
+      SpringDescription.withDurationAndBounce(
+        duration: const Duration(milliseconds: 400),
+        bounce: 0.15,
+      );
 
   /// 评论面板展开/吸附：比 droplet 更慢更软（约 750ms 稳定），避免“一下就弹出来”
   static final SpringDescription panel = SpringDescription.withDampingRatio(
@@ -26,16 +27,37 @@ abstract final class AweMotion {
   );
 
   /// 图集翻页跳转（gallery_view animateToPage）
-  static final SpringDescription snappy = SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 220),
-    bounce: 0.1,
-  );
+  static final SpringDescription snappy =
+      SpringDescription.withDurationAndBounce(
+        duration: const Duration(milliseconds: 220),
+        bounce: 0.1,
+      );
 
   static Curve springCurve(SpringDescription spring, {double seconds = 0.42}) =>
       SpringCurve(spring, seconds: seconds);
 
-  static double pulse(double time, {double peak = 0.35, double sharpness = 4.0}) =>
-      riseAndFall(time, peak, sharpness);
+  /// 给透明度 / 颜色插值用的弹簧：保留弹簧手感但不允许越过 0..1，
+  /// 避免 FadeTransition / AnimatedOpacity / 玻璃材质插值出现越界断言。
+  static Curve clampedSpringCurve(
+    SpringDescription spring, {
+    double seconds = 0.42,
+  }) => _ClampedSpringCurve(SpringCurve(spring, seconds: seconds));
+
+  static double pulse(
+    double time, {
+    double peak = 0.35,
+    double sharpness = 4.0,
+  }) => riseAndFall(time, peak, sharpness);
+}
+
+class _ClampedSpringCurve extends Curve {
+  const _ClampedSpringCurve(this.inner);
+
+  final Curve inner;
+
+  @override
+  double transformInternal(double t) =>
+      inner.transformInternal(t).clamp(0.0, 1.0);
 }
 
 /// 对齐 prism_ui/lib/liquid_glass_capture.dart 的 LiquidGlassFade：
@@ -57,8 +79,12 @@ class AweGlassFade extends StatelessWidget {
     return TweenAnimationBuilder<double>(
       tween: Tween(end: visible ? 1.0 : 0.0),
       duration: duration,
-      curve: Curves.easeOutCubic,
-      builder: (context, opacity, child) {
+      curve: AweMotion.clampedSpringCurve(
+        AweMotion.snappy,
+        seconds: duration.inMilliseconds / 1000,
+      ),
+      builder: (context, raw, child) {
+        final opacity = raw.clamp(0.0, 1.0);
         if (opacity <= 0.001) {
           return IgnorePointer(
             child: LiquidGlassFade(
@@ -72,6 +98,60 @@ class AweGlassFade extends StatelessWidget {
           child: LiquidGlassFade(
             opacity: AlwaysStoppedAnimation(opacity),
             child: child,
+          ),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// 对齐 prism_ui `BarItemPresence` 的玻璃进出场：
+/// 出现时从 1.2 弹簧缩回 1.0 并淡入，消失时反向弹簧放大淡出（416ms / bounce 0.25），
+/// 全程走 [LiquidGlassFade] 保留透过玻璃的实时折射，而不是普通 Opacity 裁断离屏层。
+class AweGlassReveal extends StatelessWidget {
+  const AweGlassReveal({
+    super.key,
+    required this.visible,
+    required this.child,
+    this.alignment = Alignment.center,
+    this.scaleFrom = 1.2,
+    this.duration = const Duration(milliseconds: 416),
+    this.bounce = 0.25,
+  });
+
+  final bool visible;
+  final Widget child;
+  final Alignment alignment;
+  final double scaleFrom;
+  final Duration duration;
+  final double bounce;
+
+  @override
+  Widget build(BuildContext context) {
+    final curve = AweMotion.springCurve(
+      SpringDescription.withDurationAndBounce(
+        duration: duration,
+        bounce: bounce,
+      ),
+      seconds: duration.inMilliseconds / 1000,
+    );
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: visible ? 1.0 : 0.0),
+      duration: duration,
+      curve: curve,
+      builder: (context, t, child) {
+        final shown = t.clamp(0.0, 1.0);
+        final scale = scaleFrom - (scaleFrom - 1.0) * t;
+        return IgnorePointer(
+          ignoring: !visible,
+          child: LiquidGlassFade(
+            opacity: AlwaysStoppedAnimation(shown),
+            child: Transform.scale(
+              scale: scale.clamp(0.2, 1.4),
+              alignment: alignment,
+              child: child,
+            ),
           ),
         );
       },
@@ -114,28 +194,75 @@ abstract final class AweGlassTuning {
   }
 }
 
-/// Use Prism's own material presets without app-specific shader overrides.
+/// 全项目唯一液态玻璃材质来源：以视频进度条（GlassBar）的
+/// `LiquidGlassStyle.regular(scheme)` 为基准，所有玻璃容器（胶囊/按钮/面板/
+/// 横幅/轮盘/档位条/弹幕条）都使用同一套 tint/contrast/saturation/rim/
+/// refraction/bevel 参数，形状与圆角按用途保留；通透度由 [AweGlassTuning]
+/// 通过 prism 的 `LiquidGlassTuning` 全局统一调节。
 abstract final class AweGlassStyle {
-  static LiquidGlassStyle regular(ColorScheme scheme) =>
-      LiquidGlassStyle.regular(scheme);
+  /// Prism 的 regular 光学结构保持不变，只降低固定色膜的覆盖量，并在深色主题
+  /// 把底色轻微向中性白提亮。这样折射仍来自实时视频/页面内容，不再被深色
+  /// surfaceContainer 色膜压成一块灰黑面板。
+  static LiquidGlassStyle regular(ColorScheme scheme) {
+    final base = LiquidGlassStyle.regular(scheme);
+    final dark = scheme.brightness == Brightness.dark;
+    final tint = dark
+        ? Color.lerp(base.tint, const Color(0xFFFFFFFF), 0.82)!
+            .withValues(alpha: 0.205)
+        : const Color(0xFFFFFFFF).withValues(alpha: 0.225);
+    return base.copyWith(
+      tint: tint,
+      contrast: base.contrast * 0.20,
+      saturation: dark ? 2.48 : 2.00,
+      brightness: dark ? 1.14 : 1.08,
+      rim: 0.37,
+      rimAdded: 0.46,
+    );
+  }
 
-  static LiquidGlassStyle pill(ColorScheme scheme) =>
-      LiquidGlassStyle.pill(scheme);
+  /// FlClash 底栏使用 Prism 的 pill 光学路径（haze + 柔化采样），而非 regular。
+  /// 保留 Prism 的 hazeBlur / refraction / bevel，只减轻 tint，使视频纹理更明显。
+  static LiquidGlassStyle pill(ColorScheme scheme) {
+    final base = LiquidGlassStyle.pill(scheme);
+    final dark = scheme.brightness == Brightness.dark;
+    final tint = dark
+        ? Color.lerp(base.tint, const Color(0xFFFFFFFF), 0.84)!
+            .withValues(alpha: 0.225)
+        : const Color(0xFFFFFFFF).withValues(alpha: 0.235);
+    return base.copyWith(
+      tint: tint,
+      contrast: base.contrast * 0.18,
+      // FlClash uses Prism's pill optical path. On moving video, a slightly
+      // lighter haze preserves the sampled picture and keeps the dock airy.
+      haze: 0.50,
+      hazeBlur: 15.6,
+      saturation: dark ? 1.96 : 2.05,
+      brightness: dark ? 1.18 : 1.10,
+      rim: 0.39,
+      rimAdded: 0.47,
+    );
+  }
 }
 
 /// 对齐 FlClash status_badge.dart:52 的 LiquidGlassStyle.lerp 平滑插值包装
 class AweGlassStyleTween extends ImplicitlyAnimatedWidget {
-  const AweGlassStyleTween({
+  AweGlassStyleTween({
     super.key,
     required this.style,
     required this.borderRadius,
     this.pressed = false,
     this.glow,
     this.shadows = const [],
-    super.duration = const Duration(milliseconds: 240),
-    super.curve = Curves.easeOutCubic,
     required this.child,
-  });
+  }) : super(
+         duration: const Duration(milliseconds: 240),
+         curve: _glassPressCurve,
+       );
+
+  static final Curve _glassPressCurve = AweMotion.clampedSpringCurve(
+    AweMotion.snappy,
+    seconds: 0.24,
+  );
 
   final LiquidGlassStyle style;
   final BorderRadius borderRadius;
@@ -155,12 +282,14 @@ class _AweGlassStyleTweenState
 
   @override
   void forEachTween(TweenVisitor<dynamic> visitor) {
-    _styleTween = visitor(
-      _styleTween,
-      widget.style,
-      (dynamic value) =>
-          _LiquidGlassStyleTweenObj(begin: value as LiquidGlassStyle),
-    ) as _LiquidGlassStyleTweenObj?;
+    _styleTween =
+        visitor(
+              _styleTween,
+              widget.style,
+              (dynamic value) =>
+                  _LiquidGlassStyleTweenObj(begin: value as LiquidGlassStyle),
+            )
+            as _LiquidGlassStyleTweenObj?;
   }
 
   @override
@@ -197,7 +326,7 @@ class AweGlassPill extends StatelessWidget {
     this.borderRadius,
     this.onTap,
     this.elastic = true,
-    this.pullPastEdges = false,
+    this.pullPastEdges = true,
     this.maxGrowth = 12,
     this.style,
     this.shadows = const [],
@@ -228,10 +357,7 @@ class AweGlassPill extends StatelessWidget {
         height: height,
         child: Padding(
           padding: padding,
-          child: Center(
-            widthFactor: 1.0,
-            child: child,
-          ),
+          child: Center(widthFactor: 1.0, child: child),
         ),
       ),
     );
@@ -337,10 +463,11 @@ class AweGlassBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = ColorScheme.of(context);
     return LiquidGlass(
-      style: LiquidGlassStyle.banner(scheme),
+      style: AweGlassStyle.regular(scheme),
       borderRadius: BorderRadius.circular(22),
       child: Padding(
-        padding: padding ?? const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        padding:
+            padding ?? const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         child: child,
       ),
     );
@@ -353,7 +480,7 @@ class AweElasticControl extends StatefulWidget {
     super.key,
     required this.builder,
     this.onTap,
-    this.pullPastEdges = false,
+    this.pullPastEdges = true,
     this.maxGrowth = 14,
   });
 
@@ -361,7 +488,8 @@ class AweElasticControl extends StatefulWidget {
     BuildContext context,
     bool pressed,
     LiquidGlassGlow? glow,
-  ) builder;
+  )
+  builder;
   final VoidCallback? onTap;
   final bool pullPastEdges;
   final double maxGrowth;

@@ -8,19 +8,80 @@ import 'package:path_provider/path_provider.dart';
 import 'package:prism_ui/prism_ui.dart';
 import '../../app/models.dart';
 import '../../app/router.dart';
+import '../../core/native_bridge.dart';
 import '../../shared/awe_glyphs.dart';
 import '../../shared/glass_surface.dart';
 import '../../theme/palette.dart';
+import '../watch/danmaku_bar.dart';
 
 /// 对应 Awe/Profile/SettingsScreen.swift
 /// 全部使用 prism_ui 原生控件：SegmentedControl（玻璃透镜拉伸）+ Switch（抬起透镜滑块）
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
-  static const String appVersion = '1.1.1 (2008)';
+  static const String appVersion = '1.1.2 (2028)';
 
-  Future<void> _clearCache(BuildContext context) async {
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  int? _cacheBytes;
+  bool _busyCache = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measureCache());
+  }
+
+  Future<int> _computeCache() async {
+    var bytes = 0;
+    try {
+      // 仅统计本应用沙盒缓存目录（应用私有，不影响用户文件）
+      final dir = await getTemporaryDirectory();
+      if (await dir.exists()) {
+        await for (final e in dir.list(recursive: true, followLinks: false)) {
+          if (e is File) {
+            try {
+              bytes += await e.length();
+            } catch (_) {
+              // 正在使用的文件跳过
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // 忽略
+    }
+    try {
+      bytes += PaintingBinding.instance.imageCache.currentSizeBytes;
+    } catch (_) {
+      // 忽略
+    }
+    return bytes;
+  }
+
+  Future<void> _measureCache() async {
+    final bytes = await _computeCache();
+    if (!mounted) return;
+    setState(() => _cacheBytes = bytes);
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '$bytes B';
+  }
+
+  Future<void> _clearCache() async {
     final router = RouterScope.of(context, listen: false);
+    if (_busyCache) return;
+    setState(() => _busyCache = true);
     var bytes = 0;
     try {
       // 仅清理本应用沙盒缓存目录（应用私有，不影响用户文件）
@@ -32,6 +93,7 @@ class SettingsScreen extends StatelessWidget {
               bytes += await e.length();
               await e.delete();
             } else if (e is Directory) {
+              bytes += await _dirSize(e);
               await e.delete(recursive: true);
             }
           } catch (_) {
@@ -48,14 +110,38 @@ class SettingsScreen extends StatelessWidget {
     } catch (_) {
       // 忽略
     }
+    final after = await _computeCache();
+    if (!mounted) return;
+    setState(() {
+      _cacheBytes = after;
+      _busyCache = false;
+    });
     final mb = (bytes / (1024 * 1024)).toStringAsFixed(1);
     router.showNotice(bytes > 0 ? '已清理缓存 $mb MB' : '缓存已清理');
+  }
+
+  Future<int> _dirSize(Directory dir) async {
+    var bytes = 0;
+    try {
+      await for (final e in dir.list(recursive: true, followLinks: false)) {
+        if (e is File) {
+          try {
+            bytes += await e.length();
+          } catch (_) {
+            // 忽略
+          }
+        }
+      }
+    } catch (_) {
+      // 忽略
+    }
+    return bytes;
   }
 
   String _diagnostics(AppRouter router) {
     return jsonEncode({
       'app': 'Awe Flutter Android',
-      'version': appVersion,
+      'version': SettingsScreen.appVersion,
       'loggedIn': router.isLoggedIn,
       'stream': router.stream.name,
       'feedSource': router.feedSource.name,
@@ -67,6 +153,11 @@ class SettingsScreen extends StatelessWidget {
       'clarityPref': router.clarityPref,
       'danmakuOn': router.danmakuOn,
       'danmakuLanes': router.danmakuLanes,
+      'danmakuFontSize': router.danmakuFontSize,
+      'danmakuOpacity': router.danmakuOpacity,
+      'danmakuVertical': router.danmakuVertical,
+      'danmakuSolidColor': router.danmakuSolidColor,
+      'danmakuColorMode': router.danmakuColorMode,
       'hideBadges': router.hideBadges,
       'streamOrder': router.streamOrder.map((e) => e.name).toList(),
       'hiddenStreams': router.hiddenStreams.map((e) => e.name).toList(),
@@ -75,6 +166,62 @@ class SettingsScreen extends StatelessWidget {
         for (final s in StreamKind.values) s.name: router.postsOf(s).length,
       },
     });
+  }
+
+  Future<void> _feedback() async {
+    final router = RouterScope.of(context, listen: false);
+    await Clipboard.setData(ClipboardData(text: _diagnostics(router)));
+    final ok = await NativeBridge.openUrl(
+      'https://github.com/huami1314/Awe/issues',
+    );
+    if (!mounted) return;
+    if (ok) {
+      router.showNotice('诊断信息已复制，正在打开 GitHub Issues');
+    } else {
+      await Clipboard.setData(ClipboardData(text: _diagnostics(router)));
+      if (!mounted) return;
+      showFloatingDialog<void>(
+        context: context,
+        child: AlertDialog(
+          title: '反馈问题',
+          child: const Text(
+            '诊断信息已复制到剪贴板。\n请将复现步骤与诊断信息一并发送至\nhttps://github.com/huami1314/Awe/issues',
+            style: TextStyle(fontSize: 14, height: 1.5),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmLogout(AppRouter router) async {
+    final ok = await showFloatingDialog<bool>(
+      context: context,
+      child: AlertDialog(
+        title: '退出登录',
+        actions: [
+          TextButton(
+            onPressed: () {
+              final nav = Navigator.of(context);
+              if (nav.canPop()) nav.pop(false);
+            },
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () {
+              final nav = Navigator.of(context);
+              if (nav.canPop()) nav.pop(true);
+            },
+            child: const Text('退出登录'),
+          ),
+        ],
+        child: const Text(
+          '退出后推荐流将回到匿名模式，评论、点赞与私信需要重新登录。',
+          style: TextStyle(fontSize: 14, height: 1.5),
+        ),
+      ),
+    );
+    if (ok != true) return;
+    router.logout();
   }
 
   @override
@@ -93,6 +240,12 @@ class SettingsScreen extends StatelessWidget {
         ? router.clarityPref
         : 'auto';
     final blue = AweColors.blueOf(context);
+    final vertical = router.danmakuVertical;
+    final verticalLabel = vertical <= -0.05
+        ? '偏上'
+        : vertical >= 0.05
+        ? '偏下'
+        : '居中';
 
     // 设置页按下按钮统一用蓝色 + prism 原生控件（Switch / SegmentedControl / 玻璃返回胶囊）
     return Theme(
@@ -104,8 +257,8 @@ class SettingsScreen extends StatelessWidget {
         ),
       ),
       child: Surface(
-      color: AweColors.grouped(context),
-      child: Stack(
+        color: AweColors.grouped(context),
+        child: Stack(
           children: [
             Positioned.fill(
               child: ListView(
@@ -116,7 +269,7 @@ class SettingsScreen extends StatelessWidget {
                   _Card(
                     onTap: () {
                       if (router.isLoggedIn) {
-                        router.logout();
+                        router.showNotice('当前已登录抖音账号');
                       } else {
                         router.open(AppRoute.login);
                       }
@@ -142,7 +295,7 @@ class SettingsScreen extends StatelessWidget {
                               const SizedBox(height: 3),
                               Text(
                                 router.isLoggedIn
-                                    ? '推荐流、评论、点赞与收藏已启用（点击退出登录）'
+                                    ? '推荐流、评论、点赞与收藏已启用'
                                     : '登录后启用真实推荐流、评论列表、点赞与收藏',
                                 style: TextStyle(
                                   color: scheme.onSurfaceVariant,
@@ -188,11 +341,7 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 8),
                         SegmentedControl<int>(
-                          segments: const [
-                            (0, '关闭'),
-                            (1, '标准'),
-                            (2, '超高'),
-                          ],
+                          segments: const [(0, '关闭'), (1, '标准'), (2, '超高')],
                           value: qualityValue,
                           onChanged: (v) {
                             router.setGlassQuality(switch (v) {
@@ -275,20 +424,25 @@ class SettingsScreen extends StatelessWidget {
                             kind: router.streamOrder[i],
                             isFirst: i == 0,
                             isLast: i == router.streamOrder.length - 1,
-                            visible:
-                                !router.hiddenStreams.contains(router.streamOrder[i]),
-                            onUp: i == 0 ? null : () => router.moveStream(i, i - 1),
+                            visible: !router.hiddenStreams.contains(
+                              router.streamOrder[i],
+                            ),
+                            onUp: i == 0
+                                ? null
+                                : () => router.moveStream(i, i - 1),
                             onDown: i == router.streamOrder.length - 1
                                 ? null
                                 : () => router.moveStream(i, i + 1),
-                            onVisible: (v) =>
-                                router.toggleStreamVisible(router.streamOrder[i], v),
+                            onVisible: (v) => router.toggleStreamVisible(
+                              router.streamOrder[i],
+                              v,
+                            ),
                           ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 24),
-                  _SectionLabel('播放与推荐（Awe 1.1.1）'),
+                  _SectionLabel('播放与推荐（Awe 1.1.2）'),
                   const SizedBox(height: 8),
                   _Card(
                     padding: const EdgeInsets.all(14),
@@ -355,69 +509,85 @@ class SettingsScreen extends StatelessWidget {
                           value: router.danmakuOn,
                           onChanged: router.setDanmakuOn,
                         ),
-                        const SizedBox(height: 14),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '弹幕轨道数',
-                            style: TextStyle(
-                              color: scheme.onSurface,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        SegmentedControl<int>(
-                          segments: const [
-                            (2, '2 行'),
-                            (4, '4 行'),
-                            (6, '6 行'),
-                            (8, '8 行'),
-                          ],
-                          value: router.danmakuLanes,
-                          onChanged: router.setDanmakuLanes,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  _SectionLabel('交互实验'),
-                  const SizedBox(height: 8),
-                  _Card(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                        if (router.danmakuOn) ...[
+                          const SizedBox(height: 6),
+                          Row(
                             children: [
-                              Text(
-                                '悬浮 NavigationDock 预览',
-                                style: TextStyle(
-                                  color: scheme.onSurface,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
+                              Expanded(
+                                child: Text(
+                                  '行数',
+                                  style: TextStyle(
+                                    color: scheme.onSurface,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
                               ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '开启 FlClash 原版可拖拽放大透镜底栏',
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12.5,
+                              DanmakuLaneStepper(
+                                value: router.danmakuLanes,
+                                onChanged: router.setDanmakuLanes,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          _LabeledSlider(
+                            title: '字号',
+                            value: router.danmakuFontSize,
+                            min: 14,
+                            max: 20,
+                            divisions: 6,
+                            valueText: '${router.danmakuFontSize.round()}',
+                            onChanged: router.setDanmakuFontSize,
+                          ),
+                          _LabeledSlider(
+                            title: '不透明度',
+                            value: router.danmakuOpacity,
+                            min: 0.3,
+                            max: 1,
+                            divisions: 14,
+                            valueText:
+                                '${(router.danmakuOpacity * 100).round()}%',
+                            onChanged: router.setDanmakuOpacity,
+                          ),
+                          _LabeledSlider(
+                            title: '位置',
+                            value: vertical,
+                            min: -1,
+                            max: 1,
+                            divisions: 20,
+                            valueText: verticalLabel,
+                            onChanged: router.setDanmakuVertical,
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  '颜色',
+                                  style: TextStyle(
+                                    color: scheme.onSurface,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: DanmakuColorPicker(
+                                  colorMode: danmakuColorModeFromName(
+                                    router.danmakuColorMode,
+                                  ),
+                                  solidColor: router.danmakuSolidColor,
+                                  onModeChanged: (v) =>
+                                      router.setDanmakuColorMode(v.name),
+                                  onColorChanged: router.setDanmakuSolidColor,
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        Switch(
-                          value: router.useFloatingDock,
-                          onChanged: router.setUseFloatingDock,
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -430,8 +600,10 @@ class SettingsScreen extends StatelessWidget {
                       children: [
                         _ActionRow(
                           title: '清理缓存',
-                          subtitle: '清空图片内存缓存与临时目录',
-                          onTap: () => _clearCache(context),
+                          subtitle: _cacheBytes == null
+                              ? '正在统计缓存…'
+                              : '当前缓存 ${_formatBytes(_cacheBytes!)}，清空图片内存缓存与临时目录',
+                          onTap: _clearCache,
                         ),
                         _ActionRow(
                           title: '导出诊断信息',
@@ -445,28 +617,15 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         _ActionRow(
                           title: '反馈问题',
-                          subtitle: '复制诊断信息并前往反馈',
-                          onTap: () async {
-                            await Clipboard.setData(
-                              ClipboardData(text: _diagnostics(router)),
-                            );
-                            if (!context.mounted) return;
-                            showFloatingDialog<void>(
-                              context: context,
-                              child: AlertDialog(
-                                title: '反馈问题',
-                                child: const Text(
-                                  '诊断信息已复制到剪贴板。\n请将复现步骤与诊断信息一并发送给开发者。',
-                                  style: TextStyle(fontSize: 14, height: 1.5),
-                                ),
-                              ),
-                            );
-                          },
+                          subtitle: '复制诊断信息并在 GitHub 上打开 Issues',
+                          onTap: _feedback,
                         ),
                         _ActionRow(
                           title: '检查更新',
-                          subtitle: '当前版本 v$appVersion',
-                          onTap: () => router.showNotice('当前已是最新版本 v$appVersion'),
+                          subtitle: '当前版本 v${SettingsScreen.appVersion}',
+                          onTap: () => router.showNotice(
+                            '当前已是最新版本 v${SettingsScreen.appVersion}',
+                          ),
                           showDivider: false,
                         ),
                       ],
@@ -481,7 +640,7 @@ class SettingsScreen extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Awe Flutter Android · v$appVersion',
+                          'Awe Flutter Android · v${SettingsScreen.appVersion}',
                           style: TextStyle(
                             color: scheme.onSurface,
                             fontSize: 15,
@@ -532,6 +691,26 @@ class SettingsScreen extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (router.isLoggedIn) ...[
+                    const SizedBox(height: 24),
+                    _Card(
+                      padding: EdgeInsets.zero,
+                      onTap: () => _confirmLogout(router),
+                      child: SizedBox(
+                        height: 50,
+                        child: Center(
+                          child: Text(
+                            '退出登录',
+                            style: TextStyle(
+                              color: Color(0xFFFF3B30),
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -609,6 +788,68 @@ class _Card extends StatelessWidget {
       shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(18)),
       overlay: PressRegion.pressOverlay,
       child: body,
+    );
+  }
+}
+
+class _LabeledSlider extends StatelessWidget {
+  const _LabeledSlider({
+    required this.title,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.valueText,
+    required this.onChanged,
+  });
+
+  final String title;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String valueText;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = ColorScheme.of(context);
+    final blue = AweColors.blueOf(context);
+    return Row(
+      children: [
+        SizedBox(
+          width: 68,
+          child: Text(
+            title,
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+          ),
+        ),
+        SizedBox(
+          width: 44,
+          child: Text(
+            valueText,
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              color: blue,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -742,9 +983,7 @@ class _ArrowBtn extends StatelessWidget {
             child: Icon(
               glyph,
               size: 16,
-              color: enabled
-                  ? blue
-                  : blue.withValues(alpha: 0.22),
+              color: enabled ? blue : blue.withValues(alpha: 0.22),
             ),
           ),
         ),

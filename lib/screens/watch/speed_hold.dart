@@ -110,8 +110,7 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
     }
     if (down) return;
 
-    final steps =
-        (delta.dx / SpeedHoldDetector.gearStepPx).truncate();
+    final steps = (delta.dx / SpeedHoldDetector.gearStepPx).truncate();
     final nextSpeed = (2.0 + steps * 0.25).clamp(
       SpeedHoldDetector.minSpeed,
       SpeedHoldDetector.maxSpeed,
@@ -166,19 +165,21 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
           gestures: widget.enabled
               ? <Type, GestureRecognizerFactory>{
                   LongPressGestureRecognizer:
-                      GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-                    () => LongPressGestureRecognizer(
-                      duration: SpeedHoldDetector.holdDelay,
-                      debugOwner: this,
-                    ),
-                    (recognizer) {
-                      recognizer
-                        ..onLongPressStart = _onLongPressStart
-                        ..onLongPressMoveUpdate = _onLongPressMove
-                        ..onLongPressEnd = _onLongPressEnd
-                        ..onLongPressCancel = _onLongPressCancel;
-                    },
-                  ),
+                      GestureRecognizerFactoryWithHandlers<
+                        LongPressGestureRecognizer
+                      >(
+                        () => LongPressGestureRecognizer(
+                          duration: SpeedHoldDetector.holdDelay,
+                          debugOwner: this,
+                        ),
+                        (recognizer) {
+                          recognizer
+                            ..onLongPressStart = _onLongPressStart
+                            ..onLongPressMoveUpdate = _onLongPressMove
+                            ..onLongPressEnd = _onLongPressEnd
+                            ..onLongPressCancel = _onLongPressCancel;
+                        },
+                      ),
                 }
               : const <Type, GestureRecognizerFactory>{},
           child: Listener(
@@ -196,11 +197,7 @@ class _SpeedHoldDetectorState extends State<SpeedHoldDetector> {
 
 /// 1:1 复刻 SpeedHold.swift 中的 SpeedLabel（图标替换 + 数字滚动 + 提示渐隐）
 class SpeedLabel extends StatelessWidget {
-  const SpeedLabel({
-    super.key,
-    required this.speed,
-    required this.locks,
-  });
+  const SpeedLabel({super.key, required this.speed, required this.locks});
 
   final double speed;
   final bool locks;
@@ -209,8 +206,8 @@ class SpeedLabel extends StatelessWidget {
     final s = v == v.roundToDouble()
         ? v.toStringAsFixed(0)
         : (v * 10 == (v * 10).roundToDouble()
-            ? v.toStringAsFixed(1)
-            : v.toStringAsFixed(2));
+              ? v.toStringAsFixed(1)
+              : v.toStringAsFixed(2));
     return '$s×';
   }
 
@@ -244,10 +241,7 @@ class SpeedLabel extends StatelessWidget {
           child: Text(
             locks ? '松手后保持' : '左右换挡，下滑锁定',
             key: ValueKey(locks),
-            style: const TextStyle(
-              color: Color(0xA6FFFFFF),
-              fontSize: 12.5,
-            ),
+            style: const TextStyle(color: Color(0xA6FFFFFF), fontSize: 12.5),
           ),
         ),
       ],

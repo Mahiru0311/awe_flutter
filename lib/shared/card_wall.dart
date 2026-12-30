@@ -19,11 +19,7 @@ int wallColumnsFor(double width) {
 /// 使用 flutter_staggered_grid_view 的最短列 Masonry 布局（对齐 iOS Shelf），
 /// 每张卡片复用 prism_ui 的 OpenContainer(zoom) 原地缩放展开到 WatchScreen。
 class CardWall extends StatelessWidget {
-  const CardWall({
-    super.key,
-    required this.posts,
-    this.onBeforeOpen,
-  });
+  const CardWall({super.key, required this.posts, this.onBeforeOpen});
 
   final List<Post> posts;
   final ValueChanged<int>? onBeforeOpen;
@@ -55,11 +51,7 @@ class CardWall extends StatelessWidget {
 
 /// Sliver 版本瀑布流：真正懒加载（只构建视口附近卡片），供首页多面墙使用
 class CardWallSliver extends StatelessWidget {
-  const CardWallSliver({
-    super.key,
-    required this.posts,
-    this.onBeforeOpen,
-  });
+  const CardWallSliver({super.key, required this.posts, this.onBeforeOpen});
 
   final List<Post> posts;
   final ValueChanged<int>? onBeforeOpen;
@@ -113,13 +105,13 @@ class _WallCard extends StatelessWidget {
       closedShape: shape,
       transition: OpenContainerTransition.zoom,
       // 对齐 iOS CardWall.swift：从选中卡片进入时以当前墙作品列表为队列起点
-      openBuilder: (context, close) => WatchScreen(
-        initialIndex: index,
-        overridePosts: posts,
-      ),
+      openBuilder: (context, close) =>
+          WatchScreen(initialIndex: index, overridePosts: posts),
       closedBuilder: (context, open) {
         return ElasticPress(
           maxGrowth: 6,
+          // 只在按压时弹性放大，不跟手指拖动：否则推荐页的封面会被拖着走
+          pullPastEdges: true,
           child: GestureDetector(
             onTap: () {
               onBeforeOpen?.call(index);
@@ -155,7 +147,8 @@ class _WallCard extends StatelessWidget {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          if (post.coverUrl != null && post.coverUrl!.isNotEmpty)
+                          if (post.coverUrl != null &&
+                              post.coverUrl!.isNotEmpty)
                             ClipRRect(
                               borderRadius: const BorderRadius.vertical(
                                 top: Radius.circular(14),
@@ -166,8 +159,10 @@ class _WallCard extends StatelessWidget {
                                   post.coverUrl!,
                                   cacheWidth: 540,
                                   // Awe 1.1.1：直播卡片按比例留边，不再放大裁切
-                                  fit: post.isLive ? BoxFit.contain : BoxFit.cover,
-                                headers: AppFeed.mediaHeaders,
+                                  fit: post.isLive
+                                      ? BoxFit.contain
+                                      : BoxFit.cover,
+                                  headers: AppFeed.mediaHeaders,
                                   errorBuilder: (_, __, ___) =>
                                       const SizedBox.shrink(),
                                 ),

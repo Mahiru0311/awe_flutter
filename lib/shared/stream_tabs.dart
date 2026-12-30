@@ -40,7 +40,8 @@ class StreamTabs extends StatelessWidget {
             title: streams[i].title,
             isOn: router.stream == streams[i],
             showCityArrow:
-                streams[i] == StreamKind.nearby && router.stream == StreamKind.nearby,
+                streams[i] == StreamKind.nearby &&
+                router.stream == StreamKind.nearby,
             activeColor: scheme.onSurface,
             inactiveColor: scheme.onSurface.withValues(alpha: 0.34),
             onTap: () {
@@ -50,7 +51,8 @@ class StreamTabs extends StatelessWidget {
                 onLiveTap!();
                 return;
               }
-              if (s == StreamKind.nearby && router.stream == StreamKind.nearby) {
+              if (s == StreamKind.nearby &&
+                  router.stream == StreamKind.nearby) {
                 onCityTap?.call();
                 return;
               }
@@ -86,16 +88,18 @@ class _TextTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    return PressRegion(
       onTap: onTap,
+      shape: const StadiumBorder(),
+      overlay: PressRegion.pressOverlay,
       child: Container(
         constraints: const BoxConstraints(minHeight: 44),
         alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 2),
         child: TweenAnimationBuilder<Color?>(
           tween: ColorTween(end: isOn ? activeColor : inactiveColor),
           duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
+          curve: AweMotion.clampedSpringCurve(AweMotion.snappy, seconds: 0.2),
           builder: (context, color, _) {
             return Row(
               mainAxisSize: MainAxisSize.min,
@@ -111,11 +115,7 @@ class _TextTab extends StatelessWidget {
                 ),
                 if (showCityArrow) ...[
                   const SizedBox(width: 3),
-                  Icon(
-                    AweGlyphs.chevronDown,
-                    size: 13,
-                    color: color,
-                  ),
+                  Icon(AweGlyphs.chevronDown, size: 13, color: color),
                 ],
               ],
             );
@@ -230,46 +230,43 @@ class _ChannelBarState extends State<ChannelBar> {
       curve: AweMotion.springCurve(AweMotion.travel, seconds: 0.34),
       alignment: Alignment.centerLeft,
       clipBehavior: Clip.none,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+      child: AweGlassPill(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 15),
+        borderRadius: BorderRadius.circular(20),
+        style: AweGlassStyle.regular(ColorScheme.of(context)),
+        elastic: true,
+        maxGrowth: 6,
         onTap: _toggle,
-        child: AweGlassPill(
-          height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 15),
-          borderRadius: BorderRadius.circular(20),
-          style: AweGlassStyle.regular(ColorScheme.of(context)),
-          elastic: true,
-          maxGrowth: 6,
-          onTap: _toggle,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (int i = 0; i < visible.length; i++) ...[
-                if (i > 0) const SizedBox(width: 16),
-                _ChannelTab(
-                  key: ValueKey(visible[i]),
-                  title: visible[i].title,
-                  isOn: visible[i] == current,
-                  showCityArrow: visible[i] == StreamKind.nearby &&
-                      visible[i] == current &&
-                      router.nearbyCityName.isNotEmpty,
-                  onTap: () {
-                    final s = visible[i];
-                    HapticFeedback.selectionClick();
-                    if (s == StreamKind.nearby && s == current) {
-                      widget.onCityTap?.call();
-                      return;
-                    }
-                    if (s != current) {
-                      router.setStream(s);
-                    }
-                    _show();
-                    _hideLater();
-                  },
-                ),
-              ],
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (int i = 0; i < visible.length; i++) ...[
+              if (i > 0) const SizedBox(width: 16),
+              _ChannelTab(
+                key: ValueKey(visible[i]),
+                title: visible[i].title,
+                isOn: visible[i] == current,
+                showCityArrow:
+                    visible[i] == StreamKind.nearby &&
+                    visible[i] == current &&
+                    router.nearbyCityName.isNotEmpty,
+                onTap: () {
+                  final s = visible[i];
+                  HapticFeedback.selectionClick();
+                  if (s == StreamKind.nearby && s == current) {
+                    widget.onCityTap?.call();
+                    return;
+                  }
+                  if (s != current) {
+                    router.setStream(s);
+                  }
+                  _show();
+                  _hideLater();
+                },
+              ),
             ],
-          ),
+          ],
         ),
       ),
     );
@@ -292,15 +289,16 @@ class _ChannelTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    return PressRegion(
       onTap: onTap,
+      shape: const StadiumBorder(),
+      overlay: PressRegion.pressOverlay,
       child: TweenAnimationBuilder<Color?>(
         tween: ColorTween(
           end: isOn ? const Color(0xFFFFFFFF) : const Color(0x8CFFFFFF),
         ),
         duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
+        curve: AweMotion.clampedSpringCurve(AweMotion.snappy, seconds: 0.24),
         builder: (context, color, _) {
           return Column(
             mainAxisSize: MainAxisSize.min,
@@ -320,18 +318,14 @@ class _ChannelTab extends StatelessWidget {
                   ),
                   if (showCityArrow) ...[
                     const SizedBox(width: 2),
-                    Icon(
-                      AweGlyphs.chevronDown,
-                      size: 10,
-                      color: color,
-                    ),
+                    Icon(AweGlyphs.chevronDown, size: 10, color: color),
                   ],
                 ],
               ),
               const SizedBox(height: 3),
               AnimatedContainer(
                 duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOutCubic,
+                curve: AweMotion.springCurve(AweMotion.snappy, seconds: 0.24),
                 width: isOn ? 15 : 0,
                 height: 2.5,
                 decoration: BoxDecoration(

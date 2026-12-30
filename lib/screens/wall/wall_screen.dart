@@ -10,8 +10,6 @@ import '../../shared/card_wall.dart';
 import '../../shared/glass_surface.dart';
 import '../../shared/stream_tabs.dart';
 import '../../theme/palette.dart';
-import '../live/live_room_screen.dart' show demoLiveRooms;
-import '../watch/watch_screen.dart';
 
 /// 1:1 复刻 Awe/Wall/WallScreen.swift + FlClash profiles/add.dart：
 /// - 多面墙横向分页（LazyHStack + scrollPosition），按 StreamOrder 顺序渲染推荐/关注/同城/直播，
@@ -60,7 +58,7 @@ class _WallScreenState extends State<WallScreen> {
         p.animateToPage(
           target,
           duration: const Duration(milliseconds: 320),
-          curve: Curves.easeOutCubic,
+          curve: AweMotion.clampedSpringCurve(AweMotion.snappy, seconds: 0.32),
         );
       });
     }
@@ -95,108 +93,103 @@ class _WallScreenState extends State<WallScreen> {
     return Surface(
       color: AweColors.page(context),
       child: Stack(
-          children: [
-            // 多面墙横向分页（每面墙独立滚动 + 独立数据 + 懒加载瀑布流）
-            Positioned.fill(
-              child: RepaintBoundary(
-                child: PageView.builder(
-                  controller: pager,
-                  scrollDirection: Axis.horizontal,
-                  itemCount: streams.length,
-                  onPageChanged: (idx) {
-                    if (idx < 0 || idx >= streams.length) return;
-                    final next = streams[idx];
-                    if (next == router.stream) return;
-                    _lastStream = next;
-                    router.setStream(next);
-                  },
-                  itemBuilder: (context, idx) {
-                    final kind = streams[idx];
-                    if (kind == StreamKind.live) {
-                      return _LiveWall(
-                        key: const ValueKey('wall_live'),
-                        bottomInset: bottomPad + 92,
-                        topInset: topPad + 58,
-                        scrollSignal: _scrollTopSignal,
-                      );
-                    }
-                    return _StreamWall(
-                      key: ValueKey('wall_${kind.name}'),
-                      kind: kind,
-                      topInset: topPad + 58,
+        children: [
+          // 多面墙横向分页（每面墙独立滚动 + 独立数据 + 懒加载瀑布流）
+          Positioned.fill(
+            child: RepaintBoundary(
+              child: PageView.builder(
+                controller: pager,
+                scrollDirection: Axis.horizontal,
+                itemCount: streams.length,
+                onPageChanged: (idx) {
+                  if (idx < 0 || idx >= streams.length) return;
+                  final next = streams[idx];
+                  if (next == router.stream) return;
+                  _lastStream = next;
+                  router.setStream(next);
+                },
+                itemBuilder: (context, idx) {
+                  final kind = streams[idx];
+                  if (kind == StreamKind.live) {
+                    return _LiveWall(
+                      key: const ValueKey('wall_live'),
                       bottomInset: bottomPad + 92,
+                      topInset: topPad + 58,
                       scrollSignal: _scrollTopSignal,
                     );
-                  },
-                ),
+                  }
+                  return _StreamWall(
+                    key: ValueKey('wall_${kind.name}'),
+                    kind: kind,
+                    topInset: topPad + 58,
+                    bottomInset: bottomPad + 92,
+                    scrollSignal: _scrollTopSignal,
+                  );
+                },
               ),
             ),
+          ),
 
-            // 单行顶部栏（对齐 WallScreen.swift + iOS 实机图七/图八）：
-            // 左侧 StreamTabs；右侧只保留搜索 + 圆形液态玻璃「…」两个入口，
-            // 点「…」用 prism_ui 原生 PopupAnchor + PopupMenu 以弹簧展开「消息 / 我」。
-            Positioned(
-              top: topPad + 6,
-              left: 14,
-              right: 12,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: StreamTabs(
-                        onCityTap: () => _pickCity(router),
-                        onReselect: () => _scrollTopSignal.value++,
+          // 单行顶部栏（对齐 WallScreen.swift + iOS 实机图七/图八）：
+          // 左侧 StreamTabs；右侧只保留搜索 + 圆形液态玻璃「…」两个入口，
+          // 点「…」用 prism_ui 原生 PopupAnchor + PopupMenu 以弹簧展开「消息 / 我」。
+          Positioned(
+            top: topPad + 6,
+            left: 14,
+            right: 12,
+            child: Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: StreamTabs(
+                      onCityTap: () => _pickCity(router),
+                      onReselect: () => _scrollTopSignal.value++,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                // 搜索图标：无液态玻璃底（WallScreen.swift:43-48）
+                _PlainIconBtn(
+                  glyph: AweGlyphs.search,
+                  onTap: () => router.open(AppRoute.search),
+                ),
+                const SizedBox(width: 8),
+                PopupAnchor(
+                  placement: PopupPlacement.overAnchorEnd,
+                  targetBuilder: (open) => _WallMoreButton(
+                    onTap: open,
+                    badge: router.hideBadges ? 0 : router.allUnread,
+                  ),
+                  popupBuilder: (_) => PopupMenu(
+                    items: [
+                      PopupMenuItem(
+                        label: '消息',
+                        detail: !router.hideBadges && router.allUnread > 0
+                            ? '${router.allUnread}'
+                            : null,
+                        onPressed: () => router.open(AppRoute.messages),
                       ),
-                    ),
+                      PopupMenuItem(
+                        label: '我',
+                        onPressed: () => router.open(AppRoute.me),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  // 搜索图标：无液态玻璃底（WallScreen.swift:43-48）
-                  _PlainIconBtn(
-                    glyph: AweGlyphs.search,
-                    onTap: () => router.open(AppRoute.search),
-                  ),
-                  const SizedBox(width: 8),
-                  PopupAnchor(
-                    placement: PopupPlacement.overAnchorEnd,
-                    targetBuilder: (open) => _WallMoreButton(
-                      onTap: open,
-                      badge: router.hideBadges ? 0 : router.allUnread,
-                    ),
-                    popupBuilder: (_) => PopupMenu(
-                      items: [
-                        PopupMenuItem(
-                          label: '消息',
-                          detail: !router.hideBadges && router.allUnread > 0
-                              ? '${router.allUnread}'
-                              : null,
-                          onPressed: () => router.open(AppRoute.messages),
-                        ),
-                        PopupMenuItem(
-                          label: '我',
-                          onPressed: () => router.open(AppRoute.me),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // 底部「回到刚才的视频」悬浮胶囊（对齐 WallScreen.swift:70-93）
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: bottomPad + 18,
-              child: Center(
-                child: _ResumePill(
-                  visible: router.showResumePill,
                 ),
-              ),
+              ],
             ),
+          ),
 
-          ],
-        ),
+          // 底部「回到刚才的视频」悬浮胶囊（对齐 WallScreen.swift:70-93）
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: bottomPad + 18,
+            child: Center(child: _ResumePill(visible: router.showResumePill)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -227,10 +220,7 @@ class _WallScreenState extends State<WallScreen> {
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: SizedBox(
                     width: double.infinity,
-                    child: Text(
-                      c.$2,
-                      style: const TextStyle(fontSize: 15.5),
-                    ),
+                    child: Text(c.$2, style: const TextStyle(fontSize: 15.5)),
                   ),
                 ),
               ),
@@ -324,12 +314,7 @@ class _StreamWallState extends State<_StreamWall> {
 
     return RefreshScrollView(
       controller: _scroll,
-      padding: EdgeInsets.fromLTRB(
-        12,
-        widget.topInset,
-        12,
-        widget.bottomInset,
-      ),
+      padding: EdgeInsets.fromLTRB(12, widget.topInset, 12, widget.bottomInset),
       semanticChildCount: posts.length,
       bounces: true,
       refreshing: _refreshing,
@@ -343,7 +328,8 @@ class _StreamWallState extends State<_StreamWall> {
                 loading: feed.loading,
                 loggedIn: router.isLoggedIn,
                 onLogin: () => router.open(AppRoute.login),
-                onRetry: () => router.refreshStream(widget.kind, notifyOnSuccess: true),
+                onRetry: () =>
+                    router.refreshStream(widget.kind, notifyOnSuccess: true),
                 onLive: () => router.setStream(StreamKind.live),
               ),
             )
@@ -351,7 +337,11 @@ class _StreamWallState extends State<_StreamWall> {
               posts: posts,
               onBeforeOpen: (i) {
                 if (router.stream != widget.kind) router.setStream(widget.kind);
-                router.setResumeIndex(i, stream: widget.kind, postId: posts[i].id);
+                router.setResumeIndex(
+                  i,
+                  stream: widget.kind,
+                  postId: posts[i].id,
+                );
               },
             ),
     );
@@ -442,7 +432,7 @@ class _WallEmpty extends StatelessWidget {
   }
 }
 
-/// 直播面墙（对齐 iOS LiveGrid）：真实直播卡（推荐流里 isLive）+ 演示直播间兜底
+/// 直播面墙（对齐 iOS LiveGrid）：真实直播推荐列表（/webcast/feed/）
 class _LiveWall extends StatefulWidget {
   const _LiveWall({
     super.key,
@@ -461,17 +451,43 @@ class _LiveWall extends StatefulWidget {
 
 class _LiveWallState extends State<_LiveWall> {
   final ScrollController _scroll = ScrollController();
+  List<LiveRoom> _rooms = const [];
+  bool _loading = true;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
     widget.scrollSignal.addListener(_onScrollSignal);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final router = RouterScope.of(context, listen: false);
-      // 直播卡寄生在推荐流里，确保推荐流已加载
-      router.ensureStreamLoaded(StreamKind.recommended);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
     });
+    try {
+      final router = RouterScope.of(context, listen: false);
+      final rooms = await router.bridge.fetchLiveRooms();
+      if (!mounted) return;
+      setState(() {
+        _rooms = rooms;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  void _open(LiveRoom room) {
+    final router = RouterScope.of(context, listen: false);
+    router.open(AppRoute.liveRoom(room, rooms: _rooms));
   }
 
   void _onScrollSignal() {
@@ -495,75 +511,106 @@ class _LiveWallState extends State<_LiveWall> {
 
   @override
   Widget build(BuildContext context) {
-    final router = RouterScope.of(context);
     final scheme = ColorScheme.of(context);
-    final livePosts = router
-        .postsOf(StreamKind.recommended)
-        .where((p) => p.isLive)
-        .toList();
-
     return ListView(
       controller: _scroll,
-      padding: EdgeInsets.fromLTRB(
-        12,
-        widget.topInset,
-        12,
-        widget.bottomInset,
-      ),
+      padding: EdgeInsets.fromLTRB(12, widget.topInset, 12, widget.bottomInset),
       children: [
-        if (livePosts.isNotEmpty) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, 10),
+          child: Row(
+            children: [
+              Text(
+                '正在直播',
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              if (_loading)
+                const ActivityIndicator(size: 16, color: Color(0x99FFFFFF))
+              else
+                PressRegion(
+                  shape: const CircleBorder(),
+                  onTap: _load,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      AweGlyphs.refresh,
+                      size: 17,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (_error != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(4, 6, 4, 10),
-            child: Text(
-              '正在直播',
-              style: TextStyle(
-                color: scheme.onSurface,
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
+            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 16),
+            child: Column(
+              children: [
+                Text(
+                  '直播列表加载失败：$_error',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                AweGlassPill(
+                  onTap: _load,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                    child: Text(
+                      '重试',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else if (_loading && _rooms.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 64),
+            child: Center(
+              child: ActivityIndicator(size: 22, color: Color(0x99FFFFFF)),
+            ),
+          )
+        else if (_rooms.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 48),
+            child: Center(
+              child: Text(
+                '暂时没有正在直播的房间',
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
               ),
             ),
-          ),
+          )
+        else
           Wrap(
             spacing: 10,
             runSpacing: 10,
             children: [
-              for (final p in livePosts)
+              for (final room in _rooms)
                 _LiveCard(
-                  title: p.words.isEmpty ? '${p.author.name} 正在直播' : p.words,
-                  host: p.author.name,
-                  coverUrl: p.coverUrl,
-                  online: p.likesLabel,
-                  onTap: () => router.open(AppRoute.live),
+                  title: room.title.isEmpty ? '${room.owner} 正在直播' : room.title,
+                  host: room.owner.isEmpty ? '抖音主播' : room.owner,
+                  coverUrl: room.cover,
+                  online: room.viewers.isNotEmpty ? '${room.viewers} 在线' : '',
+                  onTap: () => _open(room),
                 ),
             ],
           ),
-          const SizedBox(height: 22),
-        ],
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 6, 4, 10),
-          child: Text(
-            livePosts.isEmpty ? '推荐直播间' : '更多直播',
-            style: TextStyle(
-              color: scheme.onSurface,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            for (final room in demoLiveRooms)
-              _LiveCard(
-                title: room.title,
-                host: room.hostName,
-                gradient: room.gradient,
-                online: '${room.onlineCount} 在线',
-                onTap: () => router.open(AppRoute.live),
-              ),
-          ],
-        ),
       ],
     );
   }
@@ -575,14 +622,12 @@ class _LiveCard extends StatelessWidget {
     required this.host,
     required this.onTap,
     this.coverUrl,
-    this.gradient,
     this.online = '',
   });
 
   final String title;
   final String host;
   final String? coverUrl;
-  final List<Color>? gradient;
   final String online;
   final VoidCallback onTap;
 
@@ -593,6 +638,7 @@ class _LiveCard extends StatelessWidget {
       width: width < 150 ? 150 : width,
       child: ElasticPress(
         maxGrowth: 6,
+        pullPastEdges: true,
         child: GestureDetector(
           onTap: onTap,
           child: ClipRRect(
@@ -613,8 +659,10 @@ class _LiveCard extends StatelessWidget {
                           gradient: LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
-                            colors: gradient ??
-                                const [Color(0xFF1E1B4B), Color(0xFF0F172A)],
+                            colors: const [
+                              Color(0xFF1E1B4B),
+                              Color(0xFF0F172A),
+                            ],
                           ),
                         ),
                       ),
@@ -625,8 +673,7 @@ class _LiveCard extends StatelessWidget {
                         gradient: LinearGradient(
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
-                          colors: gradient ??
-                              const [Color(0xFF1E1B4B), Color(0xFF0F172A)],
+                          colors: const [Color(0xFF1E1B4B), Color(0xFF0F172A)],
                         ),
                       ),
                     ),
@@ -722,12 +769,31 @@ class _LiveCard extends StatelessWidget {
   }
 }
 
+/// 底部「回到刚才的视频」胶囊锚点：每次转场都现场测量它当前的屏幕矩形，
+/// 避免用启动时缓存的旧坐标导致缩回落点偏离胶囊。
+final GlobalKey _resumePillKey = GlobalKey();
+
+/// 实时读取底部「回到刚才的视频」胶囊在屏幕坐标系中的矩形。
+/// 主播放页关闭时（zoom 转场）每帧调用，缩回到胶囊当前所在位置。
+Rect? resumePillScreenRect() {
+  final ro = _resumePillKey.currentContext?.findRenderObject();
+  if (ro is RenderBox && ro.hasSize && ro.attached) {
+    return ro.localToGlobal(Offset.zero) & ro.size;
+  }
+  return null;
+}
+
 /// 底部「回到刚才的视频」悬浮胶囊（对齐 WallScreen.swift:70-93）
-class _ResumePill extends StatelessWidget {
+class _ResumePill extends StatefulWidget {
   const _ResumePill({required this.visible});
 
   final bool visible;
 
+  @override
+  State<_ResumePill> createState() => _ResumePillState();
+}
+
+class _ResumePillState extends State<_ResumePill> {
   @override
   Widget build(BuildContext context) {
     final router = RouterScope.of(context);
@@ -740,95 +806,90 @@ class _ResumePill extends StatelessWidget {
     final idMatch = router.lastWatchedPostId != null
         ? all.indexWhere((p) => p.id == router.lastWatchedPostId)
         : -1;
-    final resumeIndex =
-        idMatch >= 0 ? idMatch : router.lastWatchedIndex.clamp(0, all.length - 1);
+    final resumeIndex = idMatch >= 0
+        ? idMatch
+        : router.lastWatchedIndex.clamp(0, all.length - 1);
     final post = all[resumeIndex];
 
     return AweGlassFade(
-      visible: visible,
-      child: Builder(
-        builder: (context) {
-          final pillShape = RoundedSuperellipseBorder(
-            borderRadius: BorderRadius.circular(24),
-          );
-          return ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 240),
-            child: OpenContainer<void>(
-              closedShape: pillShape,
-              transition: OpenContainerTransition.zoom,
-              openBuilder: (context, _) => WatchScreen(
-                initialIndex: resumeIndex,
-                overridePosts: all,
+      visible: widget.visible,
+      child: ConstrainedBox(
+        key: _resumePillKey,
+        constraints: const BoxConstraints(maxWidth: 240),
+        child: AweGlassPill(
+          height: 48,
+          padding: const EdgeInsets.fromLTRB(7, 0, 10, 0),
+          pullPastEdges: true,
+          maxGrowth: 12,
+          style: AweGlassStyle.regular(scheme),
+          // 对齐 iOS Router.resume + matchedTransitionSource("pill")：
+          // 从胶囊当前位置原地放大回主播放页（完整侧栏），关回来时缩回胶囊
+          onTap: () {
+            router.resumeWatching(
+              router.lastWatchedStream,
+              resumeIndex,
+              zoomFrom: resumePillScreenRect(),
+            );
+          },
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: post.gradient,
+                  ),
+                ),
               ),
-              closedBuilder: (context, open) => AweGlassPill(
-                height: 48,
-                padding: const EdgeInsets.fromLTRB(7, 0, 10, 0),
-                pullPastEdges: true,
-                maxGrowth: 12,
-                style: AweGlassStyle.regular(scheme),
-                onTap: open,
-                child: Row(
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: post.gradient,
-                        ),
+                    Text(
+                      '回到刚才的视频',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
+                        color: scheme.onSurface,
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '回到刚才的视频',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              height: 1.15,
-                              color: scheme.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 1),
-                          Text(
-                            post.author.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              height: 1.15,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SizedBox(
-                      width: 26,
-                      child: Center(
-                        child: Icon(
-                          post.isGallery ? AweGlyphs.photos : AweGlyphs.play,
-                          size: 13,
-                          color: scheme.onSurface,
-                        ),
+                    const SizedBox(height: 1),
+                    Text(
+                      post.author.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        height: 1.15,
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-          );
-        },
+              SizedBox(
+                width: 26,
+                child: Center(
+                  child: Icon(
+                    post.isGallery ? AweGlyphs.photos : AweGlyphs.play,
+                    size: 13,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -894,9 +955,7 @@ class _PlainIconBtn extends StatelessWidget {
       child: SizedBox(
         width: 40,
         height: 40,
-        child: Center(
-          child: Icon(glyph, size: 21, color: scheme.onSurface),
-        ),
+        child: Center(child: Icon(glyph, size: 21, color: scheme.onSurface)),
       ),
     );
   }

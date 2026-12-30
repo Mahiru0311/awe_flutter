@@ -57,8 +57,9 @@ class _AweSymbolReplaceState extends State<AweSymbolReplace>
     return AnimatedBuilder(
       animation: _bounce,
       builder: (context, child) {
-        final bump =
-            _bounce.isAnimating ? 0.30 * AweMotion.pulse(_bounce.value) : 0.0;
+        final bump = _bounce.isAnimating
+            ? 0.30 * AweMotion.pulse(_bounce.value)
+            : 0.0;
         return Transform.scale(scale: 1.0 + bump, child: child);
       },
       child: AnimatedSwitcher(
@@ -73,7 +74,9 @@ class _AweSymbolReplaceState extends State<AweSymbolReplace>
           ),
         ),
         child: KeyedSubtree(
-          key: ValueKey('${identityHashCode(widget.active ? (widget.activeGlyph ?? widget.glyph) : widget.glyph)}_${widget.color?.toARGB32()}'),
+          key: ValueKey(
+            '${identityHashCode(widget.active ? (widget.activeGlyph ?? widget.glyph) : widget.glyph)}_${widget.color?.toARGB32()}',
+          ),
           child: Icon(
             widget.active ? (widget.activeGlyph ?? widget.glyph) : widget.glyph,
             size: widget.size,
@@ -157,12 +160,7 @@ class _DigitSlot extends StatelessWidget {
           ),
         );
       },
-      child: Text(
-        char,
-        key: ValueKey(char),
-        style: style,
-        softWrap: false,
-      ),
+      child: Text(char, key: ValueKey(char), style: style, softWrap: false),
     );
   }
 }
@@ -215,11 +213,7 @@ class _AweSpinGlyphState extends State<AweSpinGlyph>
         angle: Curves.easeOutCubic.transform(_spin.value) * math.pi * 2,
         child: child,
       ),
-      child: Icon(
-        widget.glyph,
-        size: widget.size,
-        color: widget.color,
-      ),
+      child: Icon(widget.glyph, size: widget.size, color: widget.color),
     );
   }
 }

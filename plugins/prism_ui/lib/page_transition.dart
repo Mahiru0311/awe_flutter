@@ -140,6 +140,12 @@ mixin CardRouteMixin<T> on ModalRoute<T> {
 
   final _coveredByZoom = ValueNotifier(false);
   final _coveredByOpaque = ValueNotifier(false);
+  final _coveredStaysPut = ValueNotifier(false);
+
+  /// Whether the page beneath stays still while this route covers it, instead
+  /// of sliding sideways (the zoom transition zooms the page over a still wall).
+  @protected
+  bool get slidesCoveredPage => true;
 
   final _barItems = ValueNotifier<BarItemsMotion>((
     lifted: false,
@@ -161,10 +167,14 @@ mixin CardRouteMixin<T> on ModalRoute<T> {
 
   void _syncCoveredByOpaque() {
     final next = _next;
+    // A page that holds the wall still (zoom from a pill, etc.) must not have
+    // the wall clipped to the uncovered strip either, or the wall seems to
+    // wipe/slide sideways under the zoom.
     _coveredByOpaque.value =
         next != null &&
         next.opaque &&
         !next.recedesCovered &&
+        next.slidesCoveredPage &&
         (_nextSecondary?.isDismissed ?? true);
   }
 
@@ -314,6 +324,9 @@ mixin CardRouteMixin<T> on ModalRoute<T> {
     _nextSecondary?.addStatusListener(_handleNextSecondaryStatus);
     if (next is CardRouteMixin) {
       _coveredByZoom.value = next.recedesCovered;
+      _coveredStaysPut.value = !next.slidesCoveredPage;
+    } else {
+      _coveredStaysPut.value = false;
     }
     _syncCoveredByOpaque();
     super.didChangeNext(next);
@@ -362,6 +375,7 @@ mixin CardRouteMixin<T> on ModalRoute<T> {
     _coveringOverdrag.dispose();
     _coveredByZoom.dispose();
     _coveredByOpaque.dispose();
+    _coveredStaysPut.dispose();
     _barItems.dispose();
     _motionSnapshot.dispose();
     super.dispose();
@@ -464,6 +478,7 @@ mixin CardRouteMixin<T> on ModalRoute<T> {
       settledFill: Colors.transparent,
       receding: _coveredByZoom,
       coveredByOpaque: _coveredByOpaque,
+      stillCovered: _coveredStaysPut,
       glass: LiquidGlassScope.of(context),
       child: _snapshotWhileMoving(context, child),
     );
@@ -487,6 +502,7 @@ mixin CardRouteMixin<T> on ModalRoute<T> {
       ),
       receding: _coveredByZoom,
       coveredByOpaque: _coveredByOpaque,
+      stillCovered: _coveredStaysPut,
       glass: LiquidGlassScope.of(context),
       child: _snapshotWhileMoving(context, child),
     );
@@ -532,6 +548,7 @@ class _CardTransition extends SingleChildRenderObjectWidget {
     required this.settledFill,
     required this.receding,
     required this.coveredByOpaque,
+    required this.stillCovered,
     required this.glass,
     super.child,
   });
@@ -546,6 +563,7 @@ class _CardTransition extends SingleChildRenderObjectWidget {
   final Color settledFill;
   final ValueListenable<bool> receding;
   final ValueListenable<bool> coveredByOpaque;
+  final ValueListenable<bool> stillCovered;
   final bool glass;
 
   @override
@@ -560,6 +578,7 @@ class _CardTransition extends SingleChildRenderObjectWidget {
       settledFill: settledFill,
       receding: receding,
       coveredByOpaque: coveredByOpaque,
+      stillCovered: stillCovered,
       glass: glass,
       surface: SurfaceLevel.page.colorOf(colorScheme),
       backdrop: colorScheme.surfaceContainerLowest,
@@ -584,6 +603,7 @@ class _CardTransition extends SingleChildRenderObjectWidget {
       ..settledFill = settledFill
       ..receding = receding
       ..coveredByOpaque = coveredByOpaque
+      ..stillCovered = stillCovered
       ..glass = glass
       ..surface = SurfaceLevel.page.colorOf(colorScheme)
       ..backdrop = colorScheme.surfaceContainerLowest
@@ -603,6 +623,7 @@ class _RenderCardTransition extends RenderProxyBox {
     required Color settledFill,
     required ValueListenable<bool> receding,
     required ValueListenable<bool> coveredByOpaque,
+    required ValueListenable<bool> stillCovered,
     required bool glass,
     required Color surface,
     required Color backdrop,
@@ -617,6 +638,7 @@ class _RenderCardTransition extends RenderProxyBox {
        _settledFill = settledFill,
        _receding = receding,
        _coveredByOpaque = coveredByOpaque,
+       _stillCovered = stillCovered,
        _glass = glass,
        _surface = surface,
        _backdrop = backdrop,
@@ -724,6 +746,19 @@ class _RenderCardTransition extends RenderProxyBox {
     markNeedsPaint();
   }
 
+  ValueListenable<bool> _stillCovered;
+  set stillCovered(ValueListenable<bool> value) {
+    if (identical(value, _stillCovered)) {
+      return;
+    }
+    if (attached) {
+      _stillCovered.removeListener(markNeedsPaint);
+      value.addListener(markNeedsPaint);
+    }
+    _stillCovered = value;
+    markNeedsPaint();
+  }
+
   bool _glass;
   set glass(bool value) {
     if (value == _glass) {
@@ -791,7 +826,9 @@ class _RenderCardTransition extends RenderProxyBox {
 
   double get _dx {
     final width = size.width;
-    final slide = _recedes ? 0.0 : _coveredSlide * width * _covered;
+    final slide = (_recedes || _stillCovered.value)
+        ? 0.0
+        : _coveredSlide * width * _covered;
     final dx = (1 - _animation.value - _overdrag.value) * width - slide;
     // On whole physical pixels a snapshot is drawn as sharp as the page.
     final snapped =
@@ -823,6 +860,7 @@ class _RenderCardTransition extends RenderProxyBox {
     }
     _receding.addListener(markNeedsPaint);
     _coveredByOpaque.addListener(markNeedsPaint);
+    _stillCovered.addListener(markNeedsPaint);
     _overdrag.addListener(markNeedsPaint);
     _coveringOverdrag.addListener(markNeedsPaint);
   }
@@ -835,6 +873,7 @@ class _RenderCardTransition extends RenderProxyBox {
     }
     _receding.removeListener(markNeedsPaint);
     _coveredByOpaque.removeListener(markNeedsPaint);
+    _stillCovered.removeListener(markNeedsPaint);
     _overdrag.removeListener(markNeedsPaint);
     _coveringOverdrag.removeListener(markNeedsPaint);
   }
@@ -865,6 +904,7 @@ class _RenderCardTransition extends RenderProxyBox {
   ) {
     if (!_coveredByOpaque.value ||
         _recedes ||
+        _stillCovered.value ||
         !_animation.isCompleted ||
         covered <= 0 ||
         covered >= 1 ||
@@ -1030,7 +1070,7 @@ class _RenderCardTransition extends RenderProxyBox {
           oldLayer: _clipLayer.layer,
         );
       }
-      if (covered > 0) {
+      if (covered > 0 && !_stillCovered.value) {
         final dim = recedes ? _recededDim : _coveredDim;
         context.canvas.drawRect(
           (visible ?? (Offset.zero & size)).shift(offset),
