@@ -33,6 +33,11 @@ class ImSendOutcome {
 /// 抖音只认从官方私信网页输入框发出去的消息，用接口直接发会被判异常；
 /// 所以在看不见的 www.douyin.com/chat 网页里切到对应会话，把内容写进官方输入框，再点官方发送按钮。
 /// 每次只发一条，绝不自动重发。
+String _newChatBridgeToken() {
+  final random = math.Random.secure();
+  return base64UrlEncode(List<int>.generate(24, (_) => random.nextInt(256)));
+}
+
 class ImChatPage {
   ImChatPage() : _bridgeToken = _newChatBridgeToken() {
     _controller = WebViewController()
